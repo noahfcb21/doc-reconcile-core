@@ -3,7 +3,10 @@ from pathlib import Path
 
 from doc_reconcile.adapters.llm_client import LLMClient
 from doc_reconcile.core.eval_runner import is_false_approval, run_golden_eval
-from doc_reconcile.core.golden_corpus import GOLDEN_REFERENCE_DATE, generate_golden_corpus
+from doc_reconcile.core.golden_corpus import (
+    GOLDEN_REFERENCE_DATE,
+    generate_golden_corpus,
+)
 from doc_reconcile.core.pipeline import run_pipeline
 
 
