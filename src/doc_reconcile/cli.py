@@ -1,0 +1,44 @@
+import argparse
+import sys
+from pathlib import Path
+
+from doc_reconcile.core.db import close_pools, run_migrations
+from doc_reconcile.core.pipeline import run_pipeline
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="doc-reconcile",
+        description="Deterministic-first document reconciliation CLI",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("migrate", help="Apply versioned SQL migrations")
+
+    run_p = sub.add_parser("run", help="Run the full pipeline on a PDF or XLSX file")
+    run_p.add_argument("file", type=Path, help="Path to input .pdf or .xlsx file")
+    run_p.add_argument("--profile", default="generic_summary", help="Extraction profile name")
+    run_p.add_argument("--skip-llm", action="store_true", help="Run CPU extraction/split only")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "migrate":
+            applied = run_migrations()
+            print("Applied:" if applied else "Up to date.", applied or "")
+            return 0
+
+        run_migrations()
+        result = run_pipeline(
+            file_path=args.file,
+            profile=args.profile,
+            actor="cli",
+            skip_llm=args.skip_llm,
+        )
+        print(result.model_dump_json(indent=2))
+        return 0
+    finally:
+        close_pools()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
