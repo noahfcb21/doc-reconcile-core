@@ -63,7 +63,8 @@ def ingest_document(file_path: Path, actor: str = "system") -> IngestResult:
                 "SELECT id, status FROM documents WHERE file_sha256 = %s;",
                 (file_sha256,),
             ).fetchone()
-            assert existing is not None
+            if existing is None:
+                raise RuntimeError(f"Expected existing document for sha256={file_sha256}")
             doc_id, status = existing
             is_duplicate = True
             conn.execute(

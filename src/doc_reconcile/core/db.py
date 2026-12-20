@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import psycopg
@@ -5,8 +6,9 @@ import psycopg
 from doc_reconcile.core.config import PROJECT_ROOT, settings
 
 
-def get_connection() -> psycopg.Connection:
-    return psycopg.connect(settings.database_url)
+def get_connection(database_url: str | None = None) -> psycopg.Connection:
+    url = database_url or os.environ.get("DATABASE_URL") or settings.database_url
+    return psycopg.connect(url)
 
 
 def run_migrations(migrations_dir: Path | None = None) -> list[str]:
