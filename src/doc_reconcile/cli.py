@@ -4,6 +4,7 @@ from pathlib import Path
 
 from doc_reconcile.core.db import close_pools, run_migrations
 from doc_reconcile.core.pipeline import run_pipeline
+from doc_reconcile.profiles.quote_normalizer import compare_quote_files
 from doc_reconcile.profiles.registry import list_profiles
 
 
@@ -27,6 +28,17 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--skip-llm", action="store_true", help="Run CPU extraction/split only")
     run_p.add_argument("--report", type=Path, default=None, help="Optional .xlsx report path")
 
+    cmp_p = sub.add_parser(
+        "compare", help="Normalize and compare 2+ supplier quotes side by side"
+    )
+    cmp_p.add_argument("files", nargs="+", type=Path, help="2+ quote files (.pdf or .xlsx)")
+    cmp_p.add_argument(
+        "--report",
+        required=True,
+        type=Path,
+        help="Output .xlsx side-by-side comparison workbook path",
+    )
+
     args = parser.parse_args(argv)
     try:
         if args.command == "migrate":
@@ -35,6 +47,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         run_migrations()
+        if args.command == "compare":
+            cmp_res = compare_quote_files(
+                file_paths=args.files,
+                output_path=args.report,
+                actor="cli",
+            )
+            print(cmp_res.model_dump_json(indent=2))
+            return 0
+
         result = run_pipeline(
             file_path=args.file,
             profile=args.profile,
