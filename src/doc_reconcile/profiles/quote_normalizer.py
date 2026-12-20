@@ -570,8 +570,8 @@ def compare_quotes(
             summary_rows.append(
                 (
                     f"Vendor: {label}",
-                    f"Status={ver.overall_status} | Total={q.total or 'N/A'} | "
-                    f"FOB={q.fob_terms or 'N/A'} | Lead={q.lead_time or 'N/A'}",
+                    (f"Status={ver.overall_status} | Total={q.total or 'N/A'} | "
+                    f"FOB={q.fob_terms or 'N/A'} | Lead={q.lead_time or 'N/A'}"),
                 )
             )
 

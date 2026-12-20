@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from doc_reconcile.core.db import close_pools, run_migrations
+from doc_reconcile.core.eval_runner import run_golden_eval
 from doc_reconcile.core.pipeline import run_pipeline
 from doc_reconcile.profiles.quote_normalizer import compare_quote_files
 from doc_reconcile.profiles.registry import list_profiles
@@ -39,6 +40,26 @@ def main(argv: list[str] | None = None) -> int:
         help="Output .xlsx side-by-side comparison workbook path",
     )
 
+    eval_p = sub.add_parser("eval", help="Run the 24-document Golden Eval Suite")
+    eval_p.add_argument(
+        "--mode",
+        default="offline",
+        choices=["offline", "live"],
+        help="offline=deterministic CI replay, live=real Ollama/frontier model",
+    )
+    eval_p.add_argument(
+        "--model-profile",
+        default="local",
+        choices=["local", "frontier"],
+        help="Model profile when running --mode live",
+    )
+    eval_p.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Output directory for JSON/Markdown scorecards",
+    )
+
     args = parser.parse_args(argv)
     try:
         if args.command == "migrate":
@@ -55,6 +76,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(cmp_res.model_dump_json(indent=2))
             return 0
+
+        if args.command == "eval":
+            scorecard = run_golden_eval(
+                mode=args.mode,
+                model_profile=args.model_profile,
+                out_dir=args.out_dir,
+            )
+            print(scorecard.model_dump_json(indent=2))
+            return 0 if scorecard.false_approval_count == 0 else 1
 
         result = run_pipeline(
             file_path=args.file,
