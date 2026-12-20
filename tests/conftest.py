@@ -26,7 +26,8 @@ def _clean_test_db() -> None:
     with get_connection() as conn, conn.transaction():
         conn.execute(
             """
-            TRUNCATE TABLE audit_events, extractions, jobs, document_segments, documents
+            TRUNCATE TABLE verifications, audit_events, extractions, jobs,
+                document_segments, documents
             RESTART IDENTITY CASCADE;
             """
         )

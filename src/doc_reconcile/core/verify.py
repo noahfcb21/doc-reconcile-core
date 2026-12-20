@@ -11,53 +11,53 @@ UnitDomain = Literal["commercial", "scientific"]
 _TWO_PLACES = Decimal("0.01")
 
 _COMMERCIAL_UNITS: dict[str, tuple[str, Decimal]] = {
-    "ea": ("COUNT", Decimal("1")),
-    "each": ("COUNT", Decimal("1")),
-    "pc": ("COUNT", Decimal("1")),
-    "pcs": ("COUNT", Decimal("1")),
-    "piece": ("COUNT", Decimal("1")),
-    "pieces": ("COUNT", Decimal("1")),
-    "unit": ("COUNT", Decimal("1")),
-    "units": ("COUNT", Decimal("1")),
-    "pr": ("COUNT", Decimal("2")),
-    "pair": ("COUNT", Decimal("2")),
-    "dz": ("COUNT", Decimal("12")),
-    "doz": ("COUNT", Decimal("12")),
-    "dozen": ("COUNT", Decimal("12")),
-    "c": ("COUNT", Decimal("100")),
-    "m": ("COUNT", Decimal("1000")),
-    "in": ("LENGTH", Decimal("1") / Decimal("12")),
-    "inch": ("LENGTH", Decimal("1") / Decimal("12")),
-    "inches": ("LENGTH", Decimal("1") / Decimal("12")),
-    "ft": ("LENGTH", Decimal("1")),
-    "foot": ("LENGTH", Decimal("1")),
-    "feet": ("LENGTH", Decimal("1")),
-    "lf": ("LENGTH", Decimal("1")),
-    "yd": ("LENGTH", Decimal("3")),
-    "yard": ("LENGTH", Decimal("3")),
-    "yards": ("LENGTH", Decimal("3")),
-    "cft": ("LENGTH", Decimal("100")),
-    "mft": ("LENGTH", Decimal("1000")),
+    "ea": ("COUNT", Decimal(1)),
+    "each": ("COUNT", Decimal(1)),
+    "pc": ("COUNT", Decimal(1)),
+    "pcs": ("COUNT", Decimal(1)),
+    "piece": ("COUNT", Decimal(1)),
+    "pieces": ("COUNT", Decimal(1)),
+    "unit": ("COUNT", Decimal(1)),
+    "units": ("COUNT", Decimal(1)),
+    "pr": ("COUNT", Decimal(2)),
+    "pair": ("COUNT", Decimal(2)),
+    "dz": ("COUNT", Decimal(12)),
+    "doz": ("COUNT", Decimal(12)),
+    "dozen": ("COUNT", Decimal(12)),
+    "c": ("COUNT", Decimal(100)),
+    "m": ("COUNT", Decimal(1000)),
+    "in": ("LENGTH", Decimal(1) / Decimal(12)),
+    "inch": ("LENGTH", Decimal(1) / Decimal(12)),
+    "inches": ("LENGTH", Decimal(1) / Decimal(12)),
+    "ft": ("LENGTH", Decimal(1)),
+    "foot": ("LENGTH", Decimal(1)),
+    "feet": ("LENGTH", Decimal(1)),
+    "lf": ("LENGTH", Decimal(1)),
+    "yd": ("LENGTH", Decimal(3)),
+    "yard": ("LENGTH", Decimal(3)),
+    "yards": ("LENGTH", Decimal(3)),
+    "cft": ("LENGTH", Decimal(100)),
+    "mft": ("LENGTH", Decimal(1000)),
 }
 
 _SCIENTIFIC_UNITS: dict[str, tuple[str, Decimal]] = {
-    "%": ("RATIO", Decimal("1")),
-    "pct": ("RATIO", Decimal("1")),
-    "percent": ("RATIO", Decimal("1")),
+    "%": ("RATIO", Decimal(1)),
+    "pct": ("RATIO", Decimal(1)),
+    "percent": ("RATIO", Decimal(1)),
     "ppm": ("RATIO", Decimal("0.0001")),
     "ppb": ("RATIO", Decimal("0.0000001")),
-    "mg/ml": ("MASS_CONC", Decimal("1")),
-    "g/l": ("MASS_CONC", Decimal("1")),
+    "mg/ml": ("MASS_CONC", Decimal(1)),
+    "g/l": ("MASS_CONC", Decimal(1)),
     "ug/ml": ("MASS_CONC", Decimal("0.001")),
     "µg/ml": ("MASS_CONC", Decimal("0.001")),
     "mcg/ml": ("MASS_CONC", Decimal("0.001")),
     "mg/l": ("MASS_CONC", Decimal("0.001")),
     "ng/ml": ("MASS_CONC", Decimal("0.000001")),
-    "eu/ml": ("ENDOTOXIN", Decimal("1")),
+    "eu/ml": ("ENDOTOXIN", Decimal(1)),
     "meu/ml": ("ENDOTOXIN", Decimal("0.001")),
     "eu/l": ("ENDOTOXIN", Decimal("0.001")),
-    "m": ("MOLARITY", Decimal("1")),
-    "mol/l": ("MOLARITY", Decimal("1")),
+    "m": ("MOLARITY", Decimal(1)),
+    "mol/l": ("MOLARITY", Decimal(1)),
     "mm": ("MOLARITY", Decimal("0.001")),
     "mmol/l": ("MOLARITY", Decimal("0.001")),
     "um": ("MOLARITY", Decimal("0.000001")),
@@ -65,8 +65,8 @@ _SCIENTIFIC_UNITS: dict[str, tuple[str, Decimal]] = {
     "umol/l": ("MOLARITY", Decimal("0.000001")),
     "nm": ("MOLARITY", Decimal("0.000000001")),
     "nmol/l": ("MOLARITY", Decimal("0.000000001")),
-    "ph": ("DIM", Decimal("1")),
-    "": ("DIM", Decimal("1")),
+    "ph": ("DIM", Decimal(1)),
+    "": ("DIM", Decimal(1)),
 }
 
 _RANGE_RE = re.compile(
@@ -100,7 +100,7 @@ class VerificationCheck(BaseModel):
     citation_snippet: str | None = None
 
 
-def parse_decimal(raw: Decimal | int | float | str | None) -> Decimal | None:
+def parse_decimal(raw: Decimal | float | str | None) -> Decimal | None:
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, Decimal):
@@ -150,9 +150,9 @@ def convert_unit(
 
 def check_line_item_math(
     item_label: str,
-    qty: Decimal | int | float | str | None,
-    unit_price: Decimal | int | float | str | None,
-    stated_total: Decimal | int | float | str | None,
+    qty: Decimal | float | str | None,
+    unit_price: Decimal | float | str | None,
+    stated_total: Decimal | float | str | None,
     tolerance: Decimal = _TWO_PLACES,
 ) -> VerificationCheck:
     q = parse_decimal(qty)
@@ -190,9 +190,9 @@ def check_line_item_math(
 
 def check_quote_totals(
     line_totals: list[Decimal | int | float | str | None],
-    stated_subtotal: Decimal | int | float | str | None,
-    stated_tax: Decimal | int | float | str | None,
-    stated_total: Decimal | int | float | str | None,
+    stated_subtotal: Decimal | float | str | None,
+    stated_tax: Decimal | float | str | None,
+    stated_total: Decimal | float | str | None,
     tolerance: Decimal = Decimal("0.02"),
 ) -> list[VerificationCheck]:
     checks: list[VerificationCheck] = []
@@ -417,7 +417,7 @@ def check_numeric_spec(
             reason=None if ok else "OUT_OF_SPEC_TOLERANCE",
         )
 
-    assert comp_m is not None  # noqa: S101
+    assert comp_m is not None
     op = comp_m.group(1).upper()
     bound = Decimal(comp_m.group(2))
     spec_unit = comp_m.group(3) or ""

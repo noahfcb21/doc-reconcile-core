@@ -13,6 +13,7 @@ from doc_reconcile.core.config import PROJECT_ROOT
 from doc_reconcile.core.db import close_pools, get_connection, run_migrations
 from doc_reconcile.core.pipeline import run_pipeline
 from doc_reconcile.core.triage import DEFAULT_MAX_BYTES
+from doc_reconcile.profiles.registry import get_profile
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,12 @@ async def create_job(
     profile: Annotated[str, Form()] = "generic_summary",
     skip_llm: Annotated[bool, Form()] = False,
 ) -> JobAcceptedResponse:
+    try:
+        get_profile(profile)
+    except ValueError as exc:
+        await file.close()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     safe_name = Path(file.filename or "upload.bin").name
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     dest = UPLOAD_DIR / f"{uuid4().hex}_{safe_name}"

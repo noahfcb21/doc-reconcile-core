@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 from uuid import UUID
 
@@ -8,28 +9,20 @@ from doc_reconcile.adapters.llm_client import LLMClient, StructuredExtractionErr
 from doc_reconcile.core.db import get_connection
 from doc_reconcile.core.extract import extract_document
 from doc_reconcile.core.ingest import ingest_document
+from doc_reconcile.core.reporting import ReportSheet, write_verification_workbook
 from doc_reconcile.core.splitter import split_extracted_document
 from doc_reconcile.core.triage import triage_document
+from doc_reconcile.core.verify import CheckStatus, VerificationCheck
+from doc_reconcile.profiles.base import Citation
+from doc_reconcile.profiles.registry import GenericSegmentSummary, get_profile
 
-GENERIC_SUMMARY_PROMPT = (
-    "Extract structured metadata from the provided document segment. "
-    "Do not invent values that are not present; use null when unknown. "
-    "Include exact page numbers and verbatim text snippets as citations."
-)
-
-
-class Citation(BaseModel):
-    page: int = Field(ge=1)
-    snippet: str = Field(min_length=1)
-
-
-class GenericSegmentSummary(BaseModel):
-    document_type: str
-    issuer_name: str | None = None
-    document_date: str | None = None
-    reference_id: str | None = None
-    key_facts: list[str] = Field(default_factory=list)
-    citations: list[Citation] = Field(default_factory=list)
+__all__ = [
+    "Citation",
+    "GenericSegmentSummary",
+    "PipelineResult",
+    "SegmentExtractionRecord",
+    "run_pipeline",
+]
 
 
 class SegmentExtractionRecord(BaseModel):
@@ -37,9 +30,12 @@ class SegmentExtractionRecord(BaseModel):
     segment_index: int
     detected_type: str
     skipped: bool = False
+    skip_reason: str | None = None
     cache_hit: bool = False
     model_id: str | None = None
     data: dict[str, object] | None = None
+    verification_status: CheckStatus | None = None
+    checks: list[VerificationCheck] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -49,6 +45,7 @@ class PipelineResult(BaseModel):
     status: str
     triage_reason: str | None = None
     segment_count: int = 0
+    report_path: str | None = None
     extractions: list[SegmentExtractionRecord] = Field(default_factory=list)
 
 
@@ -58,7 +55,10 @@ def run_pipeline(
     actor: str = "system",
     llm_client: LLMClient | None = None,
     skip_llm: bool = False,
+    report_path: Path | None = None,
+    reference_date: date | None = None,
 ) -> PipelineResult:
+    active_profile = get_profile(profile)
     ing = ingest_document(file_path, actor=actor)
     tri = triage_document(file_path, document_id=ing.document_id, actor=actor)
 
@@ -75,16 +75,52 @@ def run_pipeline(
 
     client = None if skip_llm else (llm_client or LLMClient())
     records: list[SegmentExtractionRecord] = []
+    any_fail = False
     any_review = extracted.needs_review
+    summary_rows: list[tuple[str, object]] = [
+        ("Document ID", str(ing.document_id)),
+        ("Source File", Path(file_path).name),
+        ("SHA-256", ing.file_sha256),
+        ("Duplicate", str(ing.is_duplicate)),
+    ]
+    report_sheets: list[ReportSheet] = []
 
     for seg in segments:
-        if seg.skip_extraction or skip_llm or client is None:
+        if seg.skip_extraction:
             records.append(
                 SegmentExtractionRecord(
                     segment_id=seg.segment_id,
                     segment_index=seg.segment_index,
                     detected_type=seg.detected_type,
                     skipped=True,
+                    skip_reason="BOILERPLATE_SEGMENT",
+                )
+            )
+            continue
+
+        if (
+            active_profile.accepted_segment_types is not None
+            and seg.detected_type not in active_profile.accepted_segment_types
+        ):
+            records.append(
+                SegmentExtractionRecord(
+                    segment_id=seg.segment_id,
+                    segment_index=seg.segment_index,
+                    detected_type=seg.detected_type,
+                    skipped=True,
+                    skip_reason="SEGMENT_TYPE_NOT_MATCHED",
+                )
+            )
+            continue
+
+        if skip_llm or client is None:
+            records.append(
+                SegmentExtractionRecord(
+                    segment_id=seg.segment_id,
+                    segment_index=seg.segment_index,
+                    detected_type=seg.detected_type,
+                    skipped=True,
+                    skip_reason="SKIP_LLM",
                 )
             )
             continue
@@ -93,19 +129,33 @@ def run_pipeline(
             res = client.extract_structured(
                 segment_text=seg.combined_text(),
                 segment_sha256=seg.segment_sha256,
-                system_prompt=GENERIC_SUMMARY_PROMPT,
-                response_model=GenericSegmentSummary,
+                system_prompt=active_profile.system_prompt,
+                response_model=active_profile.response_model,
             )
             payload_json = res.parsed.model_dump(mode="json")
+            ver_out = active_profile.verify(
+                res.parsed, seg, reference_date=reference_date
+            )
+
+            if ver_out.overall_status == "FAIL":
+                any_fail = True
+            elif ver_out.overall_status == "NEEDS_REVIEW":
+                any_review = True
+
+            pass_cnt = sum(1 for c in ver_out.checks if c.status == "PASS")
+            fail_cnt = sum(1 for c in ver_out.checks if c.status == "FAIL")
+            rev_cnt = sum(1 for c in ver_out.checks if c.status == "NEEDS_REVIEW")
+            checks_dump = [c.model_dump(mode="json") for c in ver_out.checks]
 
             with get_connection() as conn, conn.transaction():
-                conn.execute(
+                ext_row = conn.execute(
                     """
                     INSERT INTO extractions (
                         document_id, segment_id, profile, model_id, cache_hit,
                         extracted_json, prompt_tokens, completion_tokens, latency_ms
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s);
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id;
                     """,
                     (
                         ing.document_id,
@@ -118,7 +168,30 @@ def run_pipeline(
                         res.completion_tokens,
                         res.latency_ms,
                     ),
+                ).fetchone()
+                ext_id = ext_row[0] if ext_row is not None else None
+
+                conn.execute(
+                    """
+                    INSERT INTO verifications (
+                        document_id, segment_id, extraction_id, profile,
+                        overall_status, pass_count, fail_count, review_count, checks_json
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s);
+                    """,
+                    (
+                        ing.document_id,
+                        seg.segment_id,
+                        ext_id,
+                        profile,
+                        ver_out.overall_status,
+                        pass_cnt,
+                        fail_cnt,
+                        rev_cnt,
+                        Jsonb(checks_dump),
+                    ),
                 )
+
                 conn.execute(
                     """
                     INSERT INTO audit_events (
@@ -146,6 +219,35 @@ def run_pipeline(
                         ),
                     ),
                 )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events (
+                        document_id, segment_id, event_type, stage, actor, payload
+                    )
+                    VALUES (%s, %s, 'VERIFICATION_COMPLETED', 'verify', %s, %s);
+                    """,
+                    (
+                        ing.document_id,
+                        seg.segment_id,
+                        actor,
+                        Jsonb(
+                            {
+                                "profile": profile,
+                                "overall_status": ver_out.overall_status,
+                                "pass_count": pass_cnt,
+                                "fail_count": fail_cnt,
+                                "review_count": rev_cnt,
+                            }
+                        ),
+                    ),
+                )
+
+            summary_rows.extend(ver_out.summary_fields)
+            for sheet in ver_out.report_sheets:
+                suffix = f" S{seg.segment_index}" if len(segments) > 1 else ""
+                report_sheets.append(
+                    sheet.model_copy(update={"title": f"{sheet.title}{suffix}"[:31]})
+                )
 
             records.append(
                 SegmentExtractionRecord(
@@ -155,6 +257,8 @@ def run_pipeline(
                     cache_hit=res.cache_hit,
                     model_id=res.model_id,
                     data=payload_json,
+                    verification_status=ver_out.overall_status,
+                    checks=ver_out.checks,
                 )
             )
         except StructuredExtractionError as exc:
@@ -185,9 +289,14 @@ def run_pipeline(
                 )
             )
 
-    final_status = "PROCESSED_NEEDS_REVIEW" if any_review else "PROCESSED"
     if skip_llm:
         final_status = "EXTRACTED_NEEDS_REVIEW" if any_review else "EXTRACTED"
+    elif any_fail:
+        final_status = "PROCESSED_FAIL"
+    elif any_review:
+        final_status = "PROCESSED_NEEDS_REVIEW"
+    else:
+        final_status = "PROCESSED"
 
     with get_connection() as conn, conn.transaction():
         conn.execute(
@@ -195,10 +304,20 @@ def run_pipeline(
             (final_status, ing.document_id),
         )
 
+    written_report: str | None = None
+    if report_path is not None:
+        written = write_verification_workbook(
+            dest=report_path,
+            summary_rows=summary_rows,
+            sheets=report_sheets,
+        )
+        written_report = str(written)
+
     return PipelineResult(
         document_id=ing.document_id,
         is_duplicate=ing.is_duplicate,
         status=final_status,
         segment_count=len(segments),
+        report_path=written_report,
         extractions=records,
     )

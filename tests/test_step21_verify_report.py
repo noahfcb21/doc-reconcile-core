@@ -55,10 +55,10 @@ def test_decimal_line_math_and_quote_totals() -> None:
 
 def test_domain_isolated_unit_conversion_and_coa_specs() -> None:
     # Commercial C = 100, M = 1000; Scientific M = Molar
-    assert convert_unit(Decimal("2"), "C", "EA", domain="commercial") == Decimal("200")
-    assert convert_unit(Decimal("1"), "M", "EA", domain="commercial") == Decimal("1000")
-    assert convert_unit(Decimal("1"), "M", "mM", domain="scientific") == Decimal("1000")
-    assert convert_unit(Decimal("5"), "RL", "FT", domain="commercial") is None
+    assert convert_unit(Decimal(2), "C", "EA", domain="commercial") == Decimal(200)
+    assert convert_unit(Decimal(1), "M", "EA", domain="commercial") == Decimal(1000)
+    assert convert_unit(Decimal(1), "M", "mM", domain="scientific") == Decimal(1000)
+    assert convert_unit(Decimal(5), "RL", "FT", domain="commercial") is None
 
     # Passing specs including unit conversion & censored < LOD result
     assert check_numeric_spec("pH", "7.30 - 7.50", "7.41").status == "PASS"

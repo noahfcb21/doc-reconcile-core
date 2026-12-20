@@ -4,6 +4,7 @@ from pathlib import Path
 
 from doc_reconcile.core.db import close_pools, run_migrations
 from doc_reconcile.core.pipeline import run_pipeline
+from doc_reconcile.profiles.registry import list_profiles
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -17,8 +18,14 @@ def main(argv: list[str] | None = None) -> int:
 
     run_p = sub.add_parser("run", help="Run the full pipeline on a PDF or XLSX file")
     run_p.add_argument("file", type=Path, help="Path to input .pdf or .xlsx file")
-    run_p.add_argument("--profile", default="generic_summary", help="Extraction profile name")
+    run_p.add_argument(
+        "--profile",
+        default="generic_summary",
+        choices=list_profiles(),
+        help="Verification profile name",
+    )
     run_p.add_argument("--skip-llm", action="store_true", help="Run CPU extraction/split only")
+    run_p.add_argument("--report", type=Path, default=None, help="Optional .xlsx report path")
 
     args = parser.parse_args(argv)
     try:
@@ -33,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
             profile=args.profile,
             actor="cli",
             skip_llm=args.skip_llm,
+            report_path=args.report,
         )
         print(result.model_dump_json(indent=2))
         return 0
