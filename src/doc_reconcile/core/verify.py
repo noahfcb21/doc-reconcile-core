@@ -1,0 +1,520 @@
+import re
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Literal
+
+from pydantic import BaseModel
+
+CheckStatus = Literal["PASS", "FAIL", "NEEDS_REVIEW"]
+UnitDomain = Literal["commercial", "scientific"]
+
+_TWO_PLACES = Decimal("0.01")
+
+_COMMERCIAL_UNITS: dict[str, tuple[str, Decimal]] = {
+    "ea": ("COUNT", Decimal("1")),
+    "each": ("COUNT", Decimal("1")),
+    "pc": ("COUNT", Decimal("1")),
+    "pcs": ("COUNT", Decimal("1")),
+    "piece": ("COUNT", Decimal("1")),
+    "pieces": ("COUNT", Decimal("1")),
+    "unit": ("COUNT", Decimal("1")),
+    "units": ("COUNT", Decimal("1")),
+    "pr": ("COUNT", Decimal("2")),
+    "pair": ("COUNT", Decimal("2")),
+    "dz": ("COUNT", Decimal("12")),
+    "doz": ("COUNT", Decimal("12")),
+    "dozen": ("COUNT", Decimal("12")),
+    "c": ("COUNT", Decimal("100")),
+    "m": ("COUNT", Decimal("1000")),
+    "in": ("LENGTH", Decimal("1") / Decimal("12")),
+    "inch": ("LENGTH", Decimal("1") / Decimal("12")),
+    "inches": ("LENGTH", Decimal("1") / Decimal("12")),
+    "ft": ("LENGTH", Decimal("1")),
+    "foot": ("LENGTH", Decimal("1")),
+    "feet": ("LENGTH", Decimal("1")),
+    "lf": ("LENGTH", Decimal("1")),
+    "yd": ("LENGTH", Decimal("3")),
+    "yard": ("LENGTH", Decimal("3")),
+    "yards": ("LENGTH", Decimal("3")),
+    "cft": ("LENGTH", Decimal("100")),
+    "mft": ("LENGTH", Decimal("1000")),
+}
+
+_SCIENTIFIC_UNITS: dict[str, tuple[str, Decimal]] = {
+    "%": ("RATIO", Decimal("1")),
+    "pct": ("RATIO", Decimal("1")),
+    "percent": ("RATIO", Decimal("1")),
+    "ppm": ("RATIO", Decimal("0.0001")),
+    "ppb": ("RATIO", Decimal("0.0000001")),
+    "mg/ml": ("MASS_CONC", Decimal("1")),
+    "g/l": ("MASS_CONC", Decimal("1")),
+    "ug/ml": ("MASS_CONC", Decimal("0.001")),
+    "µg/ml": ("MASS_CONC", Decimal("0.001")),
+    "mcg/ml": ("MASS_CONC", Decimal("0.001")),
+    "mg/l": ("MASS_CONC", Decimal("0.001")),
+    "ng/ml": ("MASS_CONC", Decimal("0.000001")),
+    "eu/ml": ("ENDOTOXIN", Decimal("1")),
+    "meu/ml": ("ENDOTOXIN", Decimal("0.001")),
+    "eu/l": ("ENDOTOXIN", Decimal("0.001")),
+    "m": ("MOLARITY", Decimal("1")),
+    "mol/l": ("MOLARITY", Decimal("1")),
+    "mm": ("MOLARITY", Decimal("0.001")),
+    "mmol/l": ("MOLARITY", Decimal("0.001")),
+    "um": ("MOLARITY", Decimal("0.000001")),
+    "µm": ("MOLARITY", Decimal("0.000001")),
+    "umol/l": ("MOLARITY", Decimal("0.000001")),
+    "nm": ("MOLARITY", Decimal("0.000000001")),
+    "nmol/l": ("MOLARITY", Decimal("0.000000001")),
+    "ph": ("DIM", Decimal("1")),
+    "": ("DIM", Decimal("1")),
+}
+
+_RANGE_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:to|-|–)\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z%µ/]*)\s*$",
+    re.IGNORECASE,
+)
+_PM_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:\+/-|±)\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z%µ/]*)\s*$",
+    re.IGNORECASE,
+)
+_COMP_RE = re.compile(
+    r"^\s*(>=|<=|>|<|NLT|NMT)\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z%µ/]*)\s*$",
+    re.IGNORECASE,
+)
+_MEAS_RE = re.compile(
+    r"^\s*(<|<=)?\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z%µ/]*)\s*$",
+    re.IGNORECASE,
+)
+_FAIL_QUALITATIVE = {"detected", "positive", "fail", "failed", "present", "oos"}
+_DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y")
+
+
+class VerificationCheck(BaseModel):
+    check_name: str
+    status: CheckStatus
+    expected: str | None = None
+    actual: str | None = None
+    delta: str | None = None
+    reason: str | None = None
+    citation_page: int | None = None
+    citation_snippet: str | None = None
+
+
+def parse_decimal(raw: Decimal | int | float | str | None) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, Decimal):
+        return raw if raw.is_finite() else None
+    if isinstance(raw, (int, float)):
+        try:
+            val = Decimal(str(raw))
+        except InvalidOperation:
+            return None
+        return val if val.is_finite() else None
+
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    negative = False
+    if cleaned.startswith("(") and cleaned.endswith(")"):
+        negative = True
+        cleaned = cleaned[1:-1].strip()
+    cleaned = cleaned.replace("$", "").replace(",", "").strip()
+    try:
+        val = Decimal(cleaned)
+    except InvalidOperation:
+        return None
+    if not val.is_finite():
+        return None
+    return -abs(val) if negative else val
+
+
+def convert_unit(
+    value: Decimal,
+    from_unit: str,
+    to_unit: str,
+    domain: UnitDomain,
+) -> Decimal | None:
+    src = from_unit.strip().lower()
+    dst = to_unit.strip().lower()
+    if src == dst:
+        return value
+
+    table = _COMMERCIAL_UNITS if domain == "commercial" else _SCIENTIFIC_UNITS
+    src_entry = table.get(src)
+    dst_entry = table.get(dst)
+    if src_entry is None or dst_entry is None or src_entry[0] != dst_entry[0]:
+        return None
+    return (value * src_entry[1]) / dst_entry[1]
+
+
+def check_line_item_math(
+    item_label: str,
+    qty: Decimal | int | float | str | None,
+    unit_price: Decimal | int | float | str | None,
+    stated_total: Decimal | int | float | str | None,
+    tolerance: Decimal = _TWO_PLACES,
+) -> VerificationCheck:
+    q = parse_decimal(qty)
+    p = parse_decimal(unit_price)
+    s = parse_decimal(stated_total)
+    if q is None or p is None or s is None:
+        return VerificationCheck(
+            check_name=f"line_math:{item_label}",
+            status="NEEDS_REVIEW",
+            actual=str(stated_total),
+            reason="MISSING_OR_INVALID_NUMERIC",
+        )
+
+    expected = (q * p).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+    stated_q = s.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+    delta = (stated_q - expected).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+
+    if abs(delta) <= tolerance:
+        return VerificationCheck(
+            check_name=f"line_math:{item_label}",
+            status="PASS",
+            expected=f"{expected:.2f}",
+            actual=f"{stated_q:.2f}",
+            delta=f"{delta:.2f}",
+        )
+    return VerificationCheck(
+        check_name=f"line_math:{item_label}",
+        status="FAIL",
+        expected=f"{expected:.2f}",
+        actual=f"{stated_q:.2f}",
+        delta=f"{delta:.2f}",
+        reason="LINE_MATH_MISMATCH",
+    )
+
+
+def check_quote_totals(
+    line_totals: list[Decimal | int | float | str | None],
+    stated_subtotal: Decimal | int | float | str | None,
+    stated_tax: Decimal | int | float | str | None,
+    stated_total: Decimal | int | float | str | None,
+    tolerance: Decimal = Decimal("0.02"),
+) -> list[VerificationCheck]:
+    checks: list[VerificationCheck] = []
+    parsed_lines = [parse_decimal(x) for x in line_totals]
+
+    if any(x is None for x in parsed_lines):
+        checks.append(
+            VerificationCheck(
+                check_name="quote_subtotal",
+                status="NEEDS_REVIEW",
+                reason="INCOMPLETE_LINE_TOTALS",
+            )
+        )
+        computed_sub: Decimal | None = None
+    else:
+        computed_sub = sum(
+            (x for x in parsed_lines if x is not None), Decimal("0.00")
+        ).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+        sub_val = parse_decimal(stated_subtotal)
+        if sub_val is None:
+            checks.append(
+                VerificationCheck(
+                    check_name="quote_subtotal",
+                    status="NEEDS_REVIEW",
+                    expected=f"{computed_sub:.2f}",
+                    reason="MISSING_STATED_SUBTOTAL",
+                )
+            )
+        else:
+            delta = (sub_val - computed_sub).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+            checks.append(
+                VerificationCheck(
+                    check_name="quote_subtotal",
+                    status="PASS" if abs(delta) <= tolerance else "FAIL",
+                    expected=f"{computed_sub:.2f}",
+                    actual=f"{sub_val:.2f}",
+                    delta=f"{delta:.2f}",
+                    reason=None if abs(delta) <= tolerance else "SUBTOTAL_MISMATCH",
+                )
+            )
+
+    sub_for_grand = parse_decimal(stated_subtotal)
+    if sub_for_grand is None:
+        sub_for_grand = computed_sub
+    tax_val = parse_decimal(stated_tax) or Decimal("0.00")
+    grand_val = parse_decimal(stated_total)
+
+    if sub_for_grand is None or grand_val is None:
+        checks.append(
+            VerificationCheck(
+                check_name="quote_grand_total",
+                status="NEEDS_REVIEW",
+                reason="MISSING_TOTAL_COMPONENTS",
+            )
+        )
+    else:
+        expected_grand = (sub_for_grand + tax_val).quantize(
+            _TWO_PLACES, rounding=ROUND_HALF_UP
+        )
+        delta = (grand_val - expected_grand).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+        checks.append(
+            VerificationCheck(
+                check_name="quote_grand_total",
+                status="PASS" if abs(delta) <= tolerance else "FAIL",
+                expected=f"{expected_grand:.2f}",
+                actual=f"{grand_val:.2f}",
+                delta=f"{delta:.2f}",
+                reason=None if abs(delta) <= tolerance else "GRAND_TOTAL_MISMATCH",
+            )
+        )
+
+    return checks
+
+
+def _normalize_text(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def _align_measured_unit(
+    meas_val: Decimal,
+    meas_unit: str,
+    spec_unit: str,
+    domain: UnitDomain,
+) -> tuple[Decimal | None, str | None]:
+    if not spec_unit and not meas_unit:
+        return meas_val, None
+    if spec_unit and not meas_unit:
+        return None, "MEASURED_UNIT_MISSING"
+    if not spec_unit and meas_unit:
+        return None, "SPEC_UNIT_MISSING"
+    converted = convert_unit(meas_val, meas_unit, spec_unit, domain=domain)
+    if converted is None:
+        return None, "UNIT_MISMATCH"
+    return converted, None
+
+
+def check_numeric_spec(
+    parameter: str,
+    spec_raw: str | None,
+    measured_raw: str | None,
+    domain: UnitDomain = "scientific",
+) -> VerificationCheck:
+    name = f"spec:{parameter}"
+    if not spec_raw or not measured_raw:
+        return VerificationCheck(
+            check_name=name,
+            status="NEEDS_REVIEW",
+            expected=spec_raw,
+            actual=measured_raw,
+            reason="MISSING_SPEC_OR_MEASURED",
+        )
+
+    spec_str = spec_raw.strip()
+    meas_str = measured_raw.strip()
+
+    range_m = _RANGE_RE.match(spec_str)
+    pm_m = _PM_RE.match(spec_str)
+    comp_m = _COMP_RE.match(spec_str)
+
+    if not (range_m or pm_m or comp_m):
+        spec_norm = _normalize_text(spec_str)
+        meas_norm = _normalize_text(meas_str)
+        if spec_norm == meas_norm:
+            return VerificationCheck(
+                check_name=name, status="PASS", expected=spec_str, actual=meas_str
+            )
+        if meas_norm in _FAIL_QUALITATIVE:
+            return VerificationCheck(
+                check_name=name,
+                status="FAIL",
+                expected=spec_str,
+                actual=meas_str,
+                reason="QUALITATIVE_OOS",
+            )
+        return VerificationCheck(
+            check_name=name,
+            status="NEEDS_REVIEW",
+            expected=spec_str,
+            actual=meas_str,
+            reason="UNPARSED_OR_AMBIGUOUS_QUALITATIVE",
+        )
+
+    meas_m = _MEAS_RE.match(meas_str)
+    if meas_m is None:
+        return VerificationCheck(
+            check_name=name,
+            status="NEEDS_REVIEW",
+            expected=spec_str,
+            actual=meas_str,
+            reason="UNPARSEABLE_MEASURED_VALUE",
+        )
+
+    meas_op = meas_m.group(1) or ""
+    meas_val = parse_decimal(meas_m.group(2))
+    meas_unit = meas_m.group(3) or ""
+    if meas_val is None:
+        return VerificationCheck(
+            check_name=name,
+            status="NEEDS_REVIEW",
+            expected=spec_str,
+            actual=meas_str,
+            reason="UNPARSEABLE_MEASURED_VALUE",
+        )
+
+    if range_m:
+        low = Decimal(range_m.group(1))
+        high = Decimal(range_m.group(2))
+        spec_unit = range_m.group(3) or ""
+        if meas_op:
+            return VerificationCheck(
+                check_name=name,
+                status="NEEDS_REVIEW",
+                expected=spec_str,
+                actual=meas_str,
+                reason="CENSORED_VALUE_IN_RANGE_SPEC",
+            )
+        val, err = _align_measured_unit(meas_val, meas_unit, spec_unit, domain)
+        if err or val is None:
+            return VerificationCheck(
+                check_name=name,
+                status="NEEDS_REVIEW",
+                expected=spec_str,
+                actual=meas_str,
+                reason=err,
+            )
+        ok = low <= val <= high
+        return VerificationCheck(
+            check_name=name,
+            status="PASS" if ok else "FAIL",
+            expected=spec_str,
+            actual=meas_str,
+            reason=None if ok else "OUT_OF_SPEC_RANGE",
+        )
+
+    if pm_m:
+        center = Decimal(pm_m.group(1))
+        tol = abs(Decimal(pm_m.group(2)))
+        spec_unit = pm_m.group(3) or ""
+        if meas_op:
+            return VerificationCheck(
+                check_name=name,
+                status="NEEDS_REVIEW",
+                expected=spec_str,
+                actual=meas_str,
+                reason="CENSORED_VALUE_IN_RANGE_SPEC",
+            )
+        val, err = _align_measured_unit(meas_val, meas_unit, spec_unit, domain)
+        if err or val is None:
+            return VerificationCheck(
+                check_name=name,
+                status="NEEDS_REVIEW",
+                expected=spec_str,
+                actual=meas_str,
+                reason=err,
+            )
+        ok = (center - tol) <= val <= (center + tol)
+        return VerificationCheck(
+            check_name=name,
+            status="PASS" if ok else "FAIL",
+            expected=spec_str,
+            actual=meas_str,
+            reason=None if ok else "OUT_OF_SPEC_TOLERANCE",
+        )
+
+    assert comp_m is not None  # noqa: S101
+    op = comp_m.group(1).upper()
+    bound = Decimal(comp_m.group(2))
+    spec_unit = comp_m.group(3) or ""
+    val, err = _align_measured_unit(meas_val, meas_unit, spec_unit, domain)
+    if err or val is None:
+        return VerificationCheck(
+            check_name=name,
+            status="NEEDS_REVIEW",
+            expected=spec_str,
+            actual=meas_str,
+            reason=err,
+        )
+
+    if meas_op in ("<", "<="):
+        if op in ("<", "<=", "NMT") and val <= bound:
+            return VerificationCheck(
+                check_name=name, status="PASS", expected=spec_str, actual=meas_str
+            )
+        return VerificationCheck(
+            check_name=name,
+            status="NEEDS_REVIEW",
+            expected=spec_str,
+            actual=meas_str,
+            reason="CENSORED_VALUE_AMBIGUOUS",
+        )
+
+    if op in (">=", "NLT"):
+        ok = val >= bound
+    elif op == ">":
+        ok = val > bound
+    elif op in ("<=", "NMT"):
+        ok = val <= bound
+    else:
+        ok = val < bound
+
+    return VerificationCheck(
+        check_name=name,
+        status="PASS" if ok else "FAIL",
+        expected=spec_str,
+        actual=meas_str,
+        reason=None if ok else "OUT_OF_SPEC_BOUND",
+    )
+
+
+def parse_iso_date(raw: str | None) -> date | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def check_not_expired(
+    expiration_date_raw: str | None,
+    reference_date: date | None = None,
+) -> VerificationCheck:
+    exp = parse_iso_date(expiration_date_raw)
+    if exp is None:
+        return VerificationCheck(
+            check_name="expiration_date",
+            status="NEEDS_REVIEW",
+            actual=expiration_date_raw,
+            reason="MISSING_OR_INVALID_DATE",
+        )
+    ref = reference_date or date.today()
+    if exp < ref:
+        return VerificationCheck(
+            check_name="expiration_date",
+            status="FAIL",
+            expected=f">= {ref.isoformat()}",
+            actual=exp.isoformat(),
+            reason="EXPIRED",
+        )
+    return VerificationCheck(
+        check_name="expiration_date",
+        status="PASS",
+        expected=f">= {ref.isoformat()}",
+        actual=exp.isoformat(),
+    )
+
+
+def verify_citation_in_text(snippet: str | None, page_text: str | None) -> bool:
+    if not snippet or not page_text:
+        return False
+    norm_snippet = _normalize_text(snippet)
+    if len(norm_snippet) < 3:
+        return False
+    return norm_snippet in _normalize_text(page_text)
+
+
+def aggregate_status(checks: list[VerificationCheck]) -> CheckStatus:
+    if any(c.status == "FAIL" for c in checks):
+        return "FAIL"
+    if any(c.status == "NEEDS_REVIEW" for c in checks):
+        return "NEEDS_REVIEW"
+    return "PASS"
