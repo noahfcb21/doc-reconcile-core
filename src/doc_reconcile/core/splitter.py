@@ -13,7 +13,12 @@ _PAGE_OF_RE = re.compile(r"\bpage\s+(\d+)\s+of\s+(\d+)\b", re.IGNORECASE)
 
 _ANCHOR_PATTERNS = [
     re.compile(
-        r"\b(?:quote\s*(?:no|num|number|ref|#)|quotation\s*(?:no|#))\s*[:#-]?\s*([A-Z0-9][A-Z0-9._-]{1,30})",
+        r"\b(?:quote\s*(?:no|num|number|ref|#)|quotation\s*(?:no|#)|"
+        r"proposal\s*(?:no|num|number|#))\s*[:#-]?\s*([A-Z0-9][A-Z0-9._-]{1,30})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:rental\s+)?quote\s*#?\s*([0-9][A-Z0-9._-]{2,30})",
         re.IGNORECASE,
     ),
     re.compile(
@@ -29,7 +34,10 @@ _ANCHOR_PATTERNS = [
 _TYPE_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "TERMS_AND_CONDITIONS",
-        re.compile(r"\b(?:terms\s+and\s+conditions|conditions\s+of\s+sale|general\s+terms)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:terms\s*(?:and|&)\s*conditions|conditions\s+of\s+sale|general\s+terms)\b",
+            re.IGNORECASE,
+        ),
     ),
     (
         "COA",
@@ -46,7 +54,9 @@ _TYPE_RULES: list[tuple[str, re.Pattern[str]]] = [
     (
         "QUOTE",
         re.compile(
-            r"\b(?:vendor\s+quote|quotation|quote\s*(?:no|num|number|ref|#)|price\s+quote|sales\s+quote)\b",
+            r"\b(?:vendor\s+quote|quotation|quote\s*(?:no|num|number|ref|#)|"
+            r"quote\s+[0-9][A-Z0-9-]{2,}|rental\s+quote|price\s+quote|sales\s+quote|"
+            r"change\s+proposal|proposal\s*/\s*contract|proposal\s*(?:no|num|number|#))\b",
             re.IGNORECASE,
         ),
     ),
@@ -80,7 +90,7 @@ class DocumentSegment(BaseModel):
 
 def classify_page_header(page: ExtractedPage) -> PageHeaderSignal:
     lines = [ln.strip() for ln in page.combined_text().splitlines() if ln.strip()]
-    header = "\n".join(lines[:6])[:600]
+    header = "\n".join(lines[:15])[:1200]
 
     is_continued = bool(_CONTINUED_RE.search(header))
 
@@ -149,9 +159,12 @@ def split_extracted_document(
             should_split = sig.detected_type not in ("UNKNOWN", cur_type) and cur_type != "UNKNOWN"
         elif sig.detected_type != "UNKNOWN":
             if cur_type == "UNKNOWN":
-                cur_type = sig.detected_type
-                cur_anchor = cur_anchor or sig.anchor_id
-                groups[-1] = (cur_pages, cur_type, cur_anchor)
+                if sig.detected_type == "TERMS_AND_CONDITIONS":
+                    should_split = True
+                else:
+                    cur_type = sig.detected_type
+                    cur_anchor = cur_anchor or sig.anchor_id
+                    groups[-1] = (cur_pages, cur_type, cur_anchor)
             elif sig.detected_type != cur_type or sig.anchor_id is not None and sig.anchor_id != cur_anchor:
                 should_split = True
 

@@ -17,17 +17,24 @@ from doc_reconcile.core.verify import (
     check_not_expired,
     check_quote_totals,
     convert_unit,
+    parse_commercial_price,
     parse_decimal,
     verify_citation_in_text,
 )
 from doc_reconcile.profiles.base import Citation, ProfileVerificationOutput
 
 QUOTE_SYSTEM_PROMPT = (
-    "Extract structured fields from this supplier price quote. "
+    "Extract structured fields from this supplier price quote. Only include actual quoted line items in line_items; do not emit spreadsheet formula strings, DDE payloads, or footnotes as line items. "
     "Do NOT recalculate totals or fix vendor arithmetic—copy quantities, units of measure (UOM), "
     "unit prices, extended prices, subtotal, tax, shipping, and grand total verbatim. "
-    "Capture every exclusion, surcharge, freight caveat, and FOB term in exclusions_and_notes. "
-    "Use null for missing fields. Include exact page numbers and verbatim snippets as citations."
+    "If a quote uses electrical per-hundred/per-thousand price suffixes (e.g. Net PriceU like "
+    "'727.17C', '466.66M', '150.00E'), put 'C', 'M', or 'E' in price_unit and leave uom null "
+    "unless a separate quantity UOM column exists. "
+    "Capture every exclusion, surcharge, freight caveat, alternate, and FOB term in "
+    "exclusions_and_notes. Use null for missing fields. REQUIRED: For EVERY entry in line_items, "
+    "populate citation_page (1-based integer page number) and citation_snippet (prefer the exact "
+    "SKU if present, otherwise an unedited verbatim substring under 60 characters—never omit or "
+    "clean up unusual symbols/formulas); never leave item citations null."
 )
 
 _EXCLUSION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -36,11 +43,28 @@ _EXCLUSION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "SURCHARGE_OR_FEE",
         re.compile(
             r"\b(?:surcharge|tariff|liftgate|freight\s+extra|plus\s+freight|"
-            r"shipping\s+extra|fuel\s+charge|escalation|restocking)\b",
+            r"shipping\s+extra|fuel\s+charge|escalation|restocking|"
+            r"pre[\s-]?pay\s+and\s+add)\b",
             re.IGNORECASE,
         ),
     ),
-    ("FOB_ORIGIN", re.compile(r"\bfob\s*[:\-]?\s*origin\b", re.IGNORECASE)),
+    (
+        "FOB_ORIGIN",
+        re.compile(
+            r"\bf\.?o\.?b\.?\s*[:\-]?\s*(?:origin|shipping\s+point|factory|shop)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "BID_CAVEAT",
+        re.compile(
+            r"(?:\b(?:deductive\s+alt(?:ernate)?|alternate\s+#?\d*|allowance|"
+            r"subject\s+to\s+(?:change|revision)|time\s+of\s+shipment|"
+            r"minimum\s+order|if\s+this\s+option\s+is\s+selected)\b|"
+            r"\bdeduct\s*\(?\s*\$)",
+            re.IGNORECASE,
+        ),
+    ),
 ]
 
 _FOUR_PLACES = Decimal("0.0001")
@@ -76,6 +100,7 @@ class QuoteLineItem(BaseModel):
     quantity: str | None = None
     uom: str | None = None
     unit_price: str | None = None
+    price_unit: str | None = None
     extended_price: str | None = None
     citation_page: int | None = Field(default=None, ge=1)
     citation_snippet: str | None = None
@@ -108,12 +133,24 @@ def normalize_commercial_pricing(
     qty_raw: str | None,
     uom_raw: str | None,
     unit_price_raw: str | None,
+    price_unit_raw: str | None = None,
 ) -> NormalizedLinePricing:
     qty = parse_decimal(qty_raw)
-    unit_price = parse_decimal(unit_price_raw)
+    unit_price, price_div, resolved_pu = parse_commercial_price(
+        unit_price_raw, price_unit=price_unit_raw
+    )
     uom = (uom_raw or "").strip().upper()
-    if qty is None or unit_price is None or not uom:
+    if qty is None or unit_price is None:
         return NormalizedLinePricing(base_uom=uom or None, base_qty=qty, base_unit_price=unit_price)
+    if not uom:
+        scaled = (unit_price / price_div).quantize(_FOUR_PLACES, rounding=ROUND_HALF_UP)
+        return NormalizedLinePricing(
+            base_uom=None,
+            base_qty=qty.quantize(_FOUR_PLACES, rounding=ROUND_HALF_UP),
+            base_unit_price=scaled,
+        )
+    if resolved_pu in ("C", "M") and uom != resolved_pu:
+        unit_price = unit_price / price_div
 
     for target_uom in ("EA", "FT"):
         factor = convert_unit(Decimal(1), uom, target_uom, domain="commercial")
@@ -146,15 +183,17 @@ def detect_exclusions(
             candidates.append(stripped)
 
     findings: list[tuple[str, str]] = []
-    seen_keys: set[tuple[str, str]] = set()
+    seen_by_label: dict[str, list[str]] = {}
     for text in candidates:
         norm_text = " ".join(text.split())
+        low = norm_text.lower()
         for label, pat in _EXCLUSION_PATTERNS:
             if pat.search(norm_text):
-                key = (label, norm_text.lower())
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    findings.append((label, norm_text[:180]))
+                existing = seen_by_label.setdefault(label, [])
+                if any(low in prev or prev in low for prev in existing):
+                    continue
+                existing.append(low)
+                findings.append((label, norm_text[:180]))
     return findings
 
 
@@ -200,7 +239,11 @@ class QuoteNormalizerProfile:
                 )
 
         if extracted.valid_until:
-            val_check = check_not_expired(extracted.valid_until, reference_date=reference_date)
+            val_check = check_not_expired(
+                extracted.valid_until,
+                reference_date=reference_date,
+                base_date_raw=extracted.quote_date,
+            )
             val_check.check_name = "quote_valid_until"
             checks.append(val_check)
         else:
@@ -232,11 +275,20 @@ class QuoteNormalizerProfile:
                     qty=item.quantity,
                     unit_price=item.unit_price,
                     stated_total=item.extended_price,
+                    uom=item.uom,
+                    price_unit=item.price_unit,
                 )
                 math_chk.citation_page = item.citation_page
                 math_chk.citation_snippet = item.citation_snippet
 
-                if item.citation_page is not None and item.citation_snippet:
+                if item.citation_page is None or not (item.citation_snippet or "").strip():
+                    if math_chk.status == "PASS":
+                        math_chk.status = "NEEDS_REVIEW"
+                        math_chk.reason = "MISSING_CITATION"
+                    else:
+                        prev = math_chk.reason or ""
+                        math_chk.reason = f"{prev};MISSING_CITATION".strip(";")
+                else:
                     raw_page = page_text_by_num.get(item.citation_page)
                     if not verify_citation_in_text(item.citation_snippet, raw_page):
                         if math_chk.status == "PASS":
@@ -249,15 +301,21 @@ class QuoteNormalizerProfile:
                 checks.append(math_chk)
 
                 q_dec = parse_decimal(item.quantity)
-                p_dec = parse_decimal(item.unit_price)
+                p_dec, p_div, res_pu = parse_commercial_price(
+                    item.unit_price, price_unit=item.price_unit
+                )
                 if q_dec is not None and p_dec is not None:
+                    uom_up = (item.uom or "").strip().upper()
+                    eff_div = p_div if (res_pu in ("C", "M") and uom_up != res_pu) else Decimal(1)
                     recomputed_line_totals.append(
-                        (q_dec * p_dec).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+                        ((q_dec * p_dec) / eff_div).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
                     )
                 else:
                     recomputed_line_totals.append(None)
 
-                norm = normalize_commercial_pricing(item.quantity, item.uom, item.unit_price)
+                norm = normalize_commercial_pricing(
+                    item.quantity, item.uom, item.unit_price, price_unit_raw=item.price_unit
+                )
                 line_rows.append(
                     [
                         item.sku or "",
@@ -453,7 +511,9 @@ def compare_quotes(
 
     for vendor_label, quote, _ver in quotes:
         for item in quote.line_items:
-            norm = normalize_commercial_pricing(item.quantity, item.uom, item.unit_price)
+            norm = normalize_commercial_pricing(
+                item.quantity, item.uom, item.unit_price, price_unit_raw=item.price_unit
+            )
             ext_dec = parse_decimal(item.extended_price)
             best_idx: int | None = None
             best_score = 0.0
@@ -663,6 +723,7 @@ def compare_quote_files(
     from doc_reconcile.core.pipeline import run_pipeline
 
     collected: list[tuple[str, QuoteExtraction, ProfileVerificationOutput]] = []
+    used_labels: set[str] = set()
     for path in file_paths:
         res = run_pipeline(
             file_path=path,
@@ -680,7 +741,15 @@ def compare_quote_files(
             raise ValueError(f"No verified quote segment extracted from {path.name}")
         rec = matched[0]
         quote = QuoteExtraction.model_validate(rec.data)
-        label = quote.vendor_name or path.stem
+        base_label = quote.vendor_name or path.stem
+        label = base_label
+        if label in used_labels:
+            label = f"{base_label} ({path.stem})"
+        idx = 2
+        while label in used_labels:
+            label = f"{base_label} ({path.stem} #{idx})"
+            idx += 1
+        used_labels.add(label)
         ver_out = ProfileVerificationOutput(
             overall_status=rec.verification_status or "NEEDS_REVIEW",
             checks=rec.checks,
