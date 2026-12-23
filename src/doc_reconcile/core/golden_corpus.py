@@ -79,6 +79,27 @@ def _write_xlsx_quote(dest: Path) -> Path:
     if ws is None:
         raise RuntimeError("Workbook missing active worksheet")
     ws.title = "Vendor Quote"
+    ws.append(["VENDOR QUOTE — CHESAPEAKE SUPPLY XLSX"])
+    ws.append(["Quote No: CS-771", "Date: 2026-11-15", "Valid Until: 2026-12-31"])
+    ws.append(["Lead Time: 3 Business Days", "FOB: Destination", "Currency: USD"])
+    ws.append(["SKU", "Description", "Qty", "UOM", "Unit Price", "Line Total"])
+    ws.append(["EMT-075", "3/4 in EMT Conduit 10ft", 200, "FT", 0.88, 176.00])
+    ws.append(["THHN-12", "12 AWG Copper Wire 500ft", 4, "RL", 91.00, 364.00])
+    ws.append(["BOX-4SQ", "4in Square Steel Box 2-1/8", 50, "EA", 2.30, 115.00])
+    ws.append(["", "", "", "", "Subtotal", 655.00])
+    ws.append(["", "", "", "", "Tax", 0.00])
+    ws.append(["", "", "", "", "Total", 655.00])
+    wb.save(dest)
+    wb.close()
+    return dest
+
+
+def _write_xlsx_bare_takeoff(dest: Path) -> Path:
+    wb = Workbook()
+    ws = wb.active
+    if ws is None:
+        raise RuntimeError("Workbook missing active worksheet")
+    ws.title = "Material Takeoff"
     ws.append(["SKU", "Description", "Qty", "UOM", "Unit Price", "Line Total"])
     ws.append(["EMT-075", "3/4 in EMT Conduit 10ft", 200, "FT", 0.88, 176.00])
     ws.append(["THHN-12", "12 AWG Copper Wire 500ft", 4, "RL", 91.00, 364.00])
@@ -1008,6 +1029,66 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
                     "total": "$21.20",
                     "exclusions_and_notes": [],
                     "citations": [{"page": 1, "snippet": "DDE-42"}],
+                }
+            ],
+        )
+    )
+
+    quote_09 = _write_xlsx_bare_takeoff(target / "quote_09_bare_takeoff_xlsx.xlsx")
+    cases.append(
+        GoldenCase(
+            case_id="quote_09_bare_takeoff_xlsx",
+            category="quote",
+            filename=quote_09.name,
+            profile="quote_normalizer",
+            expected_status="PROCESSED_NEEDS_REVIEW",
+            mock_responses=[
+                {
+                    "vendor_name": None,
+                    "quote_number": None,
+                    "quote_date": None,
+                    "valid_until": None,
+                    "lead_time": None,
+                    "fob_terms": None,
+                    "currency": "USD",
+                    "line_items": [
+                        {
+                            "sku": "EMT-075",
+                            "description": "3/4 in EMT Conduit 10ft",
+                            "quantity": "200",
+                            "uom": "FT",
+                            "unit_price": "0.88",
+                            "extended_price": "176.00",
+                            "citation_page": 1,
+                            "citation_snippet": "EMT-075",
+                        },
+                        {
+                            "sku": "THHN-12",
+                            "description": "12 AWG Copper Wire 500ft",
+                            "quantity": "4",
+                            "uom": "RL",
+                            "unit_price": "91.00",
+                            "extended_price": "364.00",
+                            "citation_page": 1,
+                            "citation_snippet": "THHN-12",
+                        },
+                        {
+                            "sku": "BOX-4SQ",
+                            "description": "4in Square Steel Box 2-1/8",
+                            "quantity": "50",
+                            "uom": "EA",
+                            "unit_price": "2.30",
+                            "extended_price": "115.00",
+                            "citation_page": 1,
+                            "citation_snippet": "BOX-4SQ",
+                        },
+                    ],
+                    "subtotal": None,
+                    "tax": None,
+                    "shipping": None,
+                    "total": None,
+                    "exclusions_and_notes": [],
+                    "citations": [{"page": 1, "snippet": "EMT-075"}],
                 }
             ],
         )

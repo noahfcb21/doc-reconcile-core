@@ -33,6 +33,9 @@ class SegmentExtractionRecord(BaseModel):
     skip_reason: str | None = None
     cache_hit: bool = False
     model_id: str | None = None
+    attempts: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     data: dict[str, object] | None = None
     verification_status: CheckStatus | None = None
     checks: list[VerificationCheck] = Field(default_factory=list)
@@ -256,6 +259,9 @@ def run_pipeline(
                     detected_type=seg.detected_type,
                     cache_hit=res.cache_hit,
                     model_id=res.model_id,
+                    attempts=res.attempts,
+                    prompt_tokens=res.prompt_tokens,
+                    completion_tokens=res.completion_tokens,
                     data=payload_json,
                     verification_status=ver_out.overall_status,
                     checks=ver_out.checks,

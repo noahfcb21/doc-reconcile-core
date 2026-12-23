@@ -95,13 +95,20 @@ def _ocr_pdf_page(path: Path, page_index: int, scale: float = 2.5) -> tuple[str,
         pdf.close()
 
     gray = ImageOps.autocontrast(ImageOps.grayscale(pil_img))
-    text = pytesseract.image_to_string(gray, config="--psm 3").strip()
     data = pytesseract.image_to_data(gray, config="--psm 3", output_type=pytesseract.Output.DICT)
 
     confs: list[float] = []
-    for raw_conf, raw_word in zip(data.get("conf", []), data.get("text", []), strict=False):
-        if str(raw_word).strip() == "":
+    lines_map: dict[tuple[int, int, int], list[str]] = {}
+    blocks = data.get("block_num", [])
+    pars = data.get("par_num", [])
+    lines = data.get("line_num", [])
+    for b_num, p_num, l_num, raw_conf, raw_word in zip(
+        blocks, pars, lines, data.get("conf", []), data.get("text", []), strict=False
+    ):
+        word = str(raw_word).strip()
+        if not word:
             continue
+        lines_map.setdefault((int(b_num), int(p_num), int(l_num)), []).append(word)
         try:
             val = float(raw_conf)
         except (TypeError, ValueError):
@@ -109,6 +116,7 @@ def _ocr_pdf_page(path: Path, page_index: int, scale: float = 2.5) -> tuple[str,
         if val >= 0.0:
             confs.append(val)
 
+    text = "\n".join(" ".join(words) for words in lines_map.values()).strip()
     mean_conf = round(mean(confs), 2) if confs else None
     return text, mean_conf
 
@@ -161,28 +169,65 @@ def _extract_xlsx(
 ) -> list[ExtractedPage]:
     pages: list[ExtractedPage] = []
     wb = openpyxl.load_workbook(filename=path, read_only=True, data_only=True)
+    wb_raw = None
     try:
         for idx, sheet_name in enumerate(wb.sheetnames, start=1):
             ws = wb[sheet_name]
-            rows = [
+            raw_rows = [
                 list(row)
                 for row in ws.iter_rows(
-                    max_row=max_rows, max_col=max_cols, values_only=True
+                    max_row=max_rows + 1, max_col=max_cols + 1, values_only=True
                 )
             ]
+            has_extra_row = len(raw_rows) > max_rows and any(
+                cell is not None for cell in raw_rows[max_rows]
+            )
+            has_extra_col = any(
+                cell is not None for r in raw_rows[:max_rows] for cell in r[max_cols:]
+            )
+            truncated = has_extra_row or has_extra_col
+            rows = [r[:max_cols] for r in raw_rows[:max_rows]]
             md = _rows_to_markdown(rows)
             if md is None:
                 continue
+
+            uncached_formula = False
+            if any(cell is None for r in rows for cell in r):
+                if wb_raw is None:
+                    wb_raw = openpyxl.load_workbook(filename=path, read_only=True, data_only=False)
+                ws_raw = wb_raw[sheet_name]
+                for v_row, f_row in zip(
+                    rows,
+                    ws_raw.iter_rows(max_row=max_rows, max_col=max_cols, values_only=True),
+                    strict=False,
+                ):
+                    for v_cell, f_cell in zip(v_row, f_row, strict=False):
+                        if v_cell is None and isinstance(f_cell, str) and f_cell.startswith("="):
+                            uncached_formula = True
+                            break
+                    if uncached_formula:
+                        break
+
+            reasons: list[str] = []
+            if truncated:
+                reasons.append("XLSX_TRUNCATED")
+            if uncached_formula:
+                reasons.append("XLSX_UNCACHED_FORMULA")
+
             pages.append(
                 ExtractedPage(
                     page_number=idx,
                     extraction_method="xlsx_openpyxl",
                     text=f"WORKSHEET: {sheet_name}",
                     tables_markdown=[md],
+                    needs_review=bool(reasons),
+                    review_reason=";".join(reasons) if reasons else None,
                 )
             )
     finally:
         wb.close()
+        if wb_raw is not None:
+            wb_raw.close()
     return pages
 
 

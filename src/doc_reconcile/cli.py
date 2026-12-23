@@ -59,6 +59,33 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Output directory for JSON/Markdown scorecards",
     )
+    eval_p.add_argument(
+        "--model",
+        default=None,
+        help="Override model ID for --mode live (e.g. qwen2.5-coder:7b)",
+    )
+    eval_p.add_argument(
+        "--base-url",
+        default=None,
+        help="Override OpenAI-compatible base URL (e.g. http://127.0.0.1:8085/v1)",
+    )
+    eval_p.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass LLM disk cache for true live latency/accuracy benchmarking",
+    )
+    eval_p.add_argument(
+        "--timeout",
+        type=float,
+        default=180.0,
+        help="Per-request LLM timeout in seconds (default: 180)",
+    )
+    eval_p.add_argument(
+        "--reasoning-effort",
+        default=None,
+        choices=["none", "low", "medium", "high"],
+        help="Optional reasoning_effort override for reasoning models on /v1",
+    )
 
     args = parser.parse_args(argv)
     try:
@@ -82,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 model_profile=args.model_profile,
                 out_dir=args.out_dir,
+                model_id=args.model,
+                base_url=args.base_url,
+                use_cache=not args.no_cache,
+                timeout_seconds=args.timeout,
+                reasoning_effort=args.reasoning_effort,
             )
             print(scorecard.model_dump_json(indent=2))
             return 0 if scorecard.false_approval_count == 0 else 1

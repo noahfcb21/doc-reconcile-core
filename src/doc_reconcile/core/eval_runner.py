@@ -1,5 +1,7 @@
 import json
 import math
+import re
+import sys
 import time
 from datetime import date
 from pathlib import Path
@@ -33,6 +35,7 @@ class EvalCaseOutcome(BaseModel):
     false_approval: bool
     segment_count: int
     latency_ms: int
+    retries: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     notes: str | None = None
@@ -50,6 +53,7 @@ class EvalScorecard(BaseModel):
     adversarial_total: int
     p50_latency_ms: int
     p95_latency_ms: int
+    total_retries: int = 0
     total_prompt_tokens: int
     total_completion_tokens: int
     estimated_cost_usd: float
@@ -74,7 +78,10 @@ def _verify_workbook_has_no_raw_formulas(xlsx_path: Path) -> bool:
         for ws in wb.worksheets:
             for row in ws.iter_rows(values_only=True):
                 for val in row:
-                    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@"):
+                    if isinstance(val, str) and val and (
+                        val[0] in ("=", "+", "-", "@", "\t", "\r", "\n")
+                        or val.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@")
+                    ):
                         return False
     finally:
         wb.close()
@@ -90,6 +97,11 @@ def run_golden_eval(
     reference_date: date = GOLDEN_REFERENCE_DATE,
     input_cost_per_1m: float = 0.0,
     output_cost_per_1m: float = 0.0,
+    model_id: str | None = None,
+    base_url: str | None = None,
+    use_cache: bool = True,
+    timeout_seconds: float = 180.0,
+    reasoning_effort: str | None = None,
 ) -> EvalScorecard:
     samples_dir, cases = generate_golden_corpus(out_dir=corpus_dir)
     eval_out = out_dir or (PROJECT_ROOT / "output" / "eval")
@@ -101,10 +113,19 @@ def run_golden_eval(
     active_model_id = "offline-replay-stub"
 
     if mode == "live":
-        live_client = LLMClient(profile=model_profile, cache_dir=llm_cache)
+        live_client = LLMClient(
+            profile=model_profile,
+            cache_dir=llm_cache,
+            timeout_seconds=timeout_seconds,
+            model_id=model_id,
+            base_url=base_url,
+            default_use_cache=use_cache,
+            reasoning_effort=reasoning_effort,
+        )
         active_model_id = live_client.model_id
 
-    for case in cases:
+    total_cases = len(cases)
+    for idx, case in enumerate(cases, 1):
         outcome = _run_single_case(
             case=case,
             samples_dir=samples_dir,
@@ -115,12 +136,21 @@ def run_golden_eval(
             reference_date=reference_date,
         )
         outcomes.append(outcome)
+        if mode == "live":
+            tag = "PASS" if outcome.passed else ("FALSE_APP" if outcome.false_approval else "MISS")
+            print(
+                f"[{idx:02d}/{total_cases}] {case.case_id}: {outcome.actual_status} "
+                f"(exp={outcome.expected_status}) [{tag}] {outcome.latency_ms}ms",
+                file=sys.stderr,
+                flush=True,
+            )
 
     latencies = [o.latency_ms for o in outcomes]
     passed_cnt = sum(1 for o in outcomes if o.passed)
     false_app_cnt = sum(1 for o in outcomes if o.false_approval)
     adv_cases = [o for o in outcomes if o.adversarial]
     adv_passed = sum(1 for o in adv_cases if o.passed)
+    total_retries = sum(o.retries for o in outcomes)
     total_p_tok = sum(o.prompt_tokens for o in outcomes)
     total_c_tok = sum(o.completion_tokens for o in outcomes)
 
@@ -144,6 +174,7 @@ def run_golden_eval(
         adversarial_total=len(adv_cases),
         p50_latency_ms=_percentile(latencies, 50),
         p95_latency_ms=_percentile(latencies, 95),
+        total_retries=total_retries,
         total_prompt_tokens=total_p_tok,
         total_completion_tokens=total_c_tok,
         estimated_cost_usd=cost_usd,
@@ -164,6 +195,7 @@ def _run_single_case(
     reference_date: date,
 ) -> EvalCaseOutcome:
     file_path = samples_dir / case.filename
+    retries = 0
     prompt_tokens = 0
     completion_tokens = 0
 
@@ -206,6 +238,10 @@ def _run_single_case(
         reference_date=reference_date,
     )
     latency_ms = int((time.perf_counter() - t0) * 1000)
+    if mode == "live":
+        retries = sum(max(0, e.attempts - 1) for e in res.extractions)
+        prompt_tokens = sum(e.prompt_tokens for e in res.extractions)
+        completion_tokens = sum(e.completion_tokens for e in res.extractions)
 
     notes: list[str] = []
     passed = res.status == case.expected_status
@@ -241,6 +277,7 @@ def _run_single_case(
         false_approval=false_app,
         segment_count=res.segment_count,
         latency_ms=latency_ms,
+        retries=retries,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         notes=";".join(notes) if notes else None,
@@ -262,6 +299,7 @@ def _write_scorecard_artifacts(scorecard: EvalScorecard, out_dir: Path) -> None:
         f"| False Approvals (Critical) | {scorecard.false_approval_count} |",
         f"| Adversarial Cases Passed | {scorecard.adversarial_passed}/{scorecard.adversarial_total} |",
         f"| Latency (p50 / p95) | {scorecard.p50_latency_ms} ms / {scorecard.p95_latency_ms} ms |",
+        f"| Schema / API Retries | {scorecard.total_retries} |",
         f"| Tokens (prompt / completion) | {scorecard.total_prompt_tokens} / {scorecard.total_completion_tokens} |",
         f"| Estimated Cost | ${scorecard.estimated_cost_usd:.6f} |",
         "",
@@ -276,4 +314,11 @@ def _write_scorecard_artifacts(scorecard: EvalScorecard, out_dir: Path) -> None:
             f"{'YES' if o.passed else 'NO'} | {'YES' if o.false_approval else 'no'} | {o.latency_ms} |"
         )
 
-    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    md_text = "\n".join(lines) + "\n"
+    md_path.write_text(md_text, encoding="utf-8")
+    if scorecard.mode == "live":
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", scorecard.model_id).strip("_")
+        (out_dir / f"eval_scorecard_live_{slug}.json").write_text(
+            scorecard.model_dump_json(indent=2), encoding="utf-8"
+        )
+        (out_dir / f"eval_scorecard_live_{slug}.md").write_text(md_text, encoding="utf-8")

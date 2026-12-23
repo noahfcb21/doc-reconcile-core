@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -9,7 +10,9 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+_FORMULA_LEADING_TRIGGERS = ("=", "+", "-", "@")
+_INVALID_SHEET_CHARS_RE = re.compile(r"[\\/*?:\[\]]")
 
 _HEADER_FILL = PatternFill(fill_type="solid", start_color="1F4E78", end_color="1F4E78")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
@@ -41,9 +44,24 @@ def sanitize_excel_value(val: object) -> object:
     if val is None or isinstance(val, (int, float, Decimal, bool, date, datetime)):
         return val
     text = str(val)
-    if text and text[0] in _FORMULA_PREFIXES:
+    if text and (
+        text[0] in _FORMULA_PREFIXES
+        or text.lstrip(" \t\r\n")[:1] in _FORMULA_LEADING_TRIGGERS
+    ):
         return f"'{text}"
     return text
+
+
+def _safe_sheet_title(title: str, used: set[str]) -> str:
+    base = _INVALID_SHEET_CHARS_RE.sub("_", title).strip() or "Sheet"
+    candidate = base[:31]
+    idx = 2
+    while candidate.lower() in used:
+        suffix = f"_{idx}"
+        candidate = f"{base[: 31 - len(suffix)]}{suffix}"
+        idx += 1
+    used.add(candidate.lower())
+    return candidate
 
 
 def _apply_status_style(cell: object, raw_val: object) -> None:
@@ -94,8 +112,9 @@ def write_verification_workbook(
     summary_ws.freeze_panes = "A2"
     _autosize_columns(summary_ws)
 
+    used_titles = {"summary"}
     for sheet in sheets:
-        ws = wb.create_sheet(title=sheet.title[:31])
+        ws = wb.create_sheet(title=_safe_sheet_title(sheet.title, used_titles))
         ws.append([sanitize_excel_value(h) for h in sheet.headers])
         for cell in ws[1]:
             cell.fill = _HEADER_FILL

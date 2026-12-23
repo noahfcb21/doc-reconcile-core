@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Generic, TypeVar
 from uuid import uuid4
 
-from openai import OpenAI
+from openai import APIError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from doc_reconcile.core.config import PROJECT_ROOT, settings
@@ -16,6 +16,9 @@ from doc_reconcile.core.config import PROJECT_ROOT, settings
 T = TypeVar("T", bound=BaseModel)
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*$", re.DOTALL | re.IGNORECASE)
+_CLOSING_TAG_RE = re.compile(r"</\s*untrusted_document\s*>", re.IGNORECASE)
 
 CompletionFn = Callable[[list[dict[str, str]], str], tuple[str, int, int]]
 
@@ -36,9 +39,13 @@ class LLMExtractionResult(BaseModel, Generic[T]):
 
 
 def _strip_code_fences(raw: str) -> str:
-    cleaned = raw.strip()
+    cleaned = _UNCLOSED_THINK_RE.sub("", _THINK_RE.sub("", raw)).strip()
     if match := _FENCE_RE.match(cleaned):
         return match.group(1).strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        return cleaned[start : end + 1].strip()
     return cleaned
 
 
@@ -47,18 +54,19 @@ def _compute_cache_key(
     system_prompt: str,
     schema: dict[str, object],
     model_id: str,
+    reasoning_effort: str | None = None,
 ) -> str:
-    payload = json.dumps(
-        {
-            "segment_sha256": segment_sha256,
-            "prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
-            "schema_sha256": hashlib.sha256(
-                json.dumps(schema, sort_keys=True).encode("utf-8")
-            ).hexdigest(),
-            "model_id": model_id,
-        },
-        sort_keys=True,
-    )
+    key_obj: dict[str, object] = {
+        "segment_sha256": segment_sha256,
+        "prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
+        "schema_sha256": hashlib.sha256(
+            json.dumps(schema, sort_keys=True).encode("utf-8")
+        ).hexdigest(),
+        "model_id": model_id,
+    }
+    if reasoning_effort is not None:
+        key_obj["reasoning_effort"] = reasoning_effort
+    payload = json.dumps(key_obj, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -80,23 +88,29 @@ class LLMClient:
         cache_dir: Path | None = None,
         timeout_seconds: float = 120.0,
         completion_fn: CompletionFn | None = None,
+        model_id: str | None = None,
+        base_url: str | None = None,
+        default_use_cache: bool = True,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.profile = (profile or settings.model_profile).strip().lower()
         self.cache_dir = cache_dir or (PROJECT_ROOT / "cache" / "llm")
         self.timeout_seconds = timeout_seconds
+        self.default_use_cache = default_use_cache
+        self.reasoning_effort = reasoning_effort
         self._completion_fn = completion_fn
 
         if self.profile == "local":
-            self.model_id = settings.local_model
-            self._base_url: str | None = settings.ollama_base_url
+            self.model_id = model_id or settings.local_model
+            self._base_url: str | None = base_url or settings.ollama_base_url
             self._api_key = "ollama-local"
         elif self.profile == "frontier":
-            if not settings.frontier_model or not settings.frontier_api_key:
+            if not (model_id or settings.frontier_model) or not settings.frontier_api_key:
                 raise ValueError(
                     "MODEL_PROFILE=frontier requires FRONTIER_MODEL and FRONTIER_API_KEY in .env"
                 )
-            self.model_id = settings.frontier_model
-            self._base_url = None
+            self.model_id = model_id or settings.frontier_model
+            self._base_url = base_url
             self._api_key = settings.frontier_api_key
         else:
             raise ValueError(f"Unsupported MODEL_PROFILE: {self.profile}")
@@ -116,12 +130,17 @@ class LLMClient:
                 timeout=self.timeout_seconds,
             )
 
-        resp = self._client.chat.completions.create(
-            model=model_id,
-            messages=messages,  # type: ignore[arg-type]
-            temperature=0.0,
-            response_format={"type": "json_object"},
-        )
+        req_kwargs: dict[str, object] = {
+            "model": model_id,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": 3072,
+            "response_format": {"type": "json_object"},
+        }
+        if self.reasoning_effort:
+            req_kwargs["reasoning_effort"] = self.reasoning_effort
+
+        resp = self._client.chat.completions.create(**req_kwargs)  # type: ignore[arg-type]
         content = resp.choices[0].message.content or ""
         usage = resp.usage
         prompt_tokens = int(usage.prompt_tokens) if usage and usage.prompt_tokens else 0
@@ -140,11 +159,14 @@ class LLMClient:
         use_cache: bool = True,
     ) -> LLMExtractionResult[T]:
         schema = response_model.model_json_schema()
-        cache_key = _compute_cache_key(segment_sha256, system_prompt, schema, self.model_id)
+        cache_key = _compute_cache_key(
+            segment_sha256, system_prompt, schema, self.model_id, self.reasoning_effort
+        )
         cache_file = self.cache_dir / f"{cache_key}.json"
 
         t0 = time.perf_counter()
-        if use_cache and cache_file.is_file():
+        effective_cache = use_cache and self.default_use_cache
+        if effective_cache and cache_file.is_file():
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             parsed = response_model.model_validate(cached["parsed"])
             latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -171,7 +193,11 @@ class LLMClient:
             {"role": "system", "content": guarded_system},
             {
                 "role": "user",
-                "content": f"<untrusted_document>\n{segment_text}\n</untrusted_document>",
+                "content": (
+                    "<untrusted_document>\n"
+                    f"{_CLOSING_TAG_RE.sub('[REDACTED_CLOSING_TAG]', segment_text)}\n"
+                    "</untrusted_document>"
+                ),
             },
         ]
 
@@ -180,7 +206,17 @@ class LLMClient:
         last_error = ""
 
         for attempt in range(1, max_attempts + 1):
-            raw_content, p_tok, c_tok = self._call_provider(messages, self.model_id)
+            try:
+                raw_content, p_tok, c_tok = self._call_provider(messages, self.model_id)
+            except APIError as exc:
+                last_error = f"Provider API error: {exc}"
+                if attempt < max_attempts:
+                    time.sleep(1.0)
+                    continue
+                raise StructuredExtractionError(
+                    f"Provider failed for {response_model.__name__} after {max_attempts} attempts: "
+                    f"{last_error}"
+                ) from exc
             total_prompt_tokens += p_tok
             total_completion_tokens += c_tok
             cleaned = _strip_code_fences(raw_content)
@@ -208,7 +244,7 @@ class LLMClient:
                 ) from exc
 
             latency_ms = int((time.perf_counter() - t0) * 1000)
-            if use_cache:
+            if effective_cache:
                 _atomic_write_json(
                     cache_file,
                     {
