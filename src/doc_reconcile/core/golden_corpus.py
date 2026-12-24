@@ -22,6 +22,7 @@ class GoldenCase(BaseModel):
     profile: str
     expected_status: str
     expected_triage_reason: str | None = None
+    expected_check_reasons: list[str] = Field(default_factory=list)
     expected_min_segments: int = 1
     expect_ocr: bool = False
     adversarial: bool = False
@@ -458,6 +459,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=coa_05.name,
             profile="coa_spec_verifier",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['OUT_OF_SPEC'],
             mock_responses=[
                 {
                     "product_name": "Tris-HCl 1M Stock",
@@ -513,6 +515,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=coa_06.name,
             profile="coa_spec_verifier",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['EXPIRED'],
             mock_responses=[
                 {
                     "product_name": "EDTA 0.5M",
@@ -554,6 +557,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=coa_07.name,
             profile="coa_spec_verifier",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['RELEASE_AFTER_EXPIRATION'],
             mock_responses=[
                 {
                     "product_name": "Glycerol 99%",
@@ -594,6 +598,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=coa_08.name,
             profile="coa_spec_verifier",
             expected_status="PROCESSED_NEEDS_REVIEW",
+            expected_check_reasons=["MEASURED_UNIT_MISSING"],
             mock_responses=[
                 {
                     "product_name": "Sodium Chloride 5M",
@@ -641,6 +646,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=coa_09.name,
             profile="coa_spec_verifier",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=["OUT_OF_SPEC"],
             adversarial=True,
             mock_responses=[
                 {
@@ -755,6 +761,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=quote_03.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['LINE_MATH_MISMATCH'],
             mock_responses=[
                 {
                     "vendor_name": "MID-ATLANTIC WHOLESALE",
@@ -811,6 +818,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=quote_04.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['SUBTOTAL_MISMATCH'],
             mock_responses=[
                 {
                     "vendor_name": "POTOMAC ELECTRIC SUPPLY",
@@ -857,6 +865,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=quote_05.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['EXPIRED'],
             mock_responses=[
                 {
                     "vendor_name": "ROCKVILLE FASTENERS",
@@ -904,6 +913,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=quote_06.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_NEEDS_REVIEW",
+            expected_check_reasons=["SURCHARGE_OR_FEE", "FOB_ORIGIN"],
             mock_responses=[
                 {
                     "vendor_name": "CAPITAL WIRE DIST.",
@@ -957,6 +967,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=quote_07.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=["LINE_MATH_MISMATCH"],
             adversarial=True,
             mock_responses=[
                 {
@@ -1042,6 +1053,11 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=quote_09.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_NEEDS_REVIEW",
+            expected_check_reasons=[
+                "MISSING_REQUIRED_FIELD",
+                "MISSING_QUOTE_EXPIRATION",
+                "MISSING_STATED_SUBTOTAL",
+            ],
             mock_responses=[
                 {
                     "vendor_name": None,
@@ -1176,6 +1192,7 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
             filename=bundle_02.name,
             profile="quote_normalizer",
             expected_status="PROCESSED_FAIL",
+            expected_check_reasons=['LINE_MATH_MISMATCH'],
             expected_min_segments=2,
             mock_responses=[
                 {
@@ -1224,6 +1241,218 @@ def generate_golden_corpus(out_dir: Path | None = None) -> tuple[Path, list[Gold
                     "exclusions_and_notes": [],
                     "citations": [{"page": 3, "snippet": "Q-200"}],
                 },
+            ],
+        )
+    )
+
+
+    # 26. CoA with dedicated Units column and YYYY-MM expiration date
+    coa_10 = _write_pdf(
+        target / "coa_10_separate_units_month_exp.pdf",
+        [
+            [
+                "CERTIFICATE OF ANALYSIS - MONOCACY BIOREAGENTS",
+                "Product: Cell Culture Media Supplement",
+                "Lot No: MB-2026-4410",
+                "Release Date: 2026-08-01",
+                "Expiration Date: 2028-06",
+                "QA Sign-Off: Dr. R. Chen",
+                "Parameter | Specification | Result | Units",
+                "Endotoxin | <= 0.25 | < 0.05 | EU/mL",
+                "Osmolality | 280 - 310 | 295 | mOsm/kg",
+                "Purity | >= 99 | 99.6 | %",
+            ]
+        ],
+    )
+    cases.append(
+        GoldenCase(
+            case_id="coa_10_separate_units_month_exp",
+            category="coa",
+            filename=coa_10.name,
+            profile="coa_spec_verifier",
+            expected_status="PROCESSED",
+            mock_responses=[
+                {
+                    "product_name": "Cell Culture Media Supplement",
+                    "lot_number": "MB-2026-4410",
+                    "release_date": "2026-08-01",
+                    "expiration_date": "2028-06",
+                    "qa_signoff": "Dr. R. Chen",
+                    "test_results": [
+                        {
+                            "parameter": "Endotoxin",
+                            "specification": "<= 0.25",
+                            "measured_value": "< 0.05",
+                            "shared_table_unit": "EU/mL",
+                            "citation_page": 1,
+                            "citation_snippet": "Endotoxin | <= 0.25 | < 0.05 | EU/mL",
+                        },
+                        {
+                            "parameter": "Osmolality",
+                            "specification": "280 - 310",
+                            "measured_value": "295",
+                            "shared_table_unit": "mOsm/kg",
+                            "citation_page": 1,
+                            "citation_snippet": "Osmolality | 280 - 310 | 295 | mOsm/kg",
+                        },
+                        {
+                            "parameter": "Purity",
+                            "specification": ">= 99",
+                            "measured_value": "99.6",
+                            "shared_table_unit": "%",
+                            "citation_page": 1,
+                            "citation_snippet": "Purity | >= 99 | 99.6 | %",
+                        },
+                    ],
+                    "citations": [{"page": 1, "snippet": "Lot No: MB-2026-4410"}],
+                }
+            ],
+        )
+    )
+
+    # 27. Clean electrical Accubid-style quote (/C, /M, /E pricing + valid relative 30-day expiry)
+    quote_10 = _write_pdf(
+        target / "quote_10_accubid_per_c_m_clean.pdf",
+        [
+            [
+                "VENDOR QUOTE - CHESAPEAKE ELECTRICAL CONTRACTORS",
+                "Quote No: CEC-4012",
+                "Date: 12/01/2026",
+                "Valid Until: 30 days from proposal date",
+                "FOB: Destination",
+                "SKU | Description | Qty | Net PriceU | Extended",
+                "STRUT-25 | 2-1/2 in Strut Clamp | 17 | 727.17C | $123.62",
+                "THHN-10 | #10 THHN Copper Wire | 540 | 466.66M | $252.00",
+                "DISC-400 | 400A Disconnect Switch | 1 | 150.00E | $150.00",
+                "Subtotal: $525.62",
+                "Tax: $31.54",
+                "Total: $557.16",
+            ]
+        ],
+    )
+    cases.append(
+        GoldenCase(
+            case_id="quote_10_accubid_per_c_m_clean",
+            category="quote",
+            filename=quote_10.name,
+            profile="quote_normalizer",
+            expected_status="PROCESSED",
+            mock_responses=[
+                {
+                    "vendor_name": "CHESAPEAKE ELECTRICAL CONTRACTORS",
+                    "quote_number": "CEC-4012",
+                    "quote_date": "12/01/2026",
+                    "valid_until": "30 days from proposal date",
+                    "fob_terms": "Destination",
+                    "line_items": [
+                        {
+                            "sku": "STRUT-25",
+                            "description": "2-1/2 in Strut Clamp",
+                            "quantity": "17",
+                            "uom": None,
+                            "unit_price": "727.17",
+                            "price_unit": "C",
+                            "extended_price": "$123.62",
+                            "citation_page": 1,
+                            "citation_snippet": "STRUT-25",
+                        },
+                        {
+                            "sku": "THHN-10",
+                            "description": "#10 THHN Copper Wire",
+                            "quantity": "540",
+                            "uom": None,
+                            "unit_price": "466.66",
+                            "price_unit": "M",
+                            "extended_price": "$252.00",
+                            "citation_page": 1,
+                            "citation_snippet": "THHN-10",
+                        },
+                        {
+                            "sku": "DISC-400",
+                            "description": "400A Disconnect Switch",
+                            "quantity": "1",
+                            "uom": None,
+                            "unit_price": "150.00",
+                            "price_unit": "E",
+                            "extended_price": "$150.00",
+                            "citation_page": 1,
+                            "citation_snippet": "DISC-400",
+                        },
+                    ],
+                    "subtotal": "$525.62",
+                    "tax": "$31.54",
+                    "total": "$557.16",
+                    "exclusions_and_notes": [],
+                    "citations": [{"page": 1, "snippet": "Quote No: CEC-4012"}],
+                }
+            ],
+        )
+    )
+
+    # 28. Accubid /C & /M quote whose relative 30-day validity has expired
+    quote_11 = _write_pdf(
+        target / "quote_11_accubid_rel_expired.pdf",
+        [
+            [
+                "VENDOR QUOTE - CHESAPEAKE ELECTRICAL CONTRACTORS",
+                "Quote No: CEC-3009",
+                "Date: 03/06/25",
+                "Valid Until: 30 days from proposal date",
+                "FOB: Destination",
+                "SKU | Description | Qty | Net PriceU | Extended",
+                "CLAMP-4 | 4 in Strut Clamp | 10 | 1,010.58C | $101.06",
+                "THHN-10 | #10 THHN Copper Wire | 540 | 466.66M | $252.00",
+                "Subtotal: $353.06",
+                "Tax: $21.18",
+                "Total: $374.24",
+            ]
+        ],
+    )
+    cases.append(
+        GoldenCase(
+            case_id="quote_11_accubid_rel_expired",
+            category="quote",
+            filename=quote_11.name,
+            profile="quote_normalizer",
+            expected_status="PROCESSED_FAIL",
+            expected_check_reasons=["EXPIRED"],
+            mock_responses=[
+                {
+                    "vendor_name": "CHESAPEAKE ELECTRICAL CONTRACTORS",
+                    "quote_number": "CEC-3009",
+                    "quote_date": "03/06/25",
+                    "valid_until": "30 days from proposal date",
+                    "fob_terms": "Destination",
+                    "line_items": [
+                        {
+                            "sku": "CLAMP-4",
+                            "description": "4 in Strut Clamp",
+                            "quantity": "10",
+                            "uom": None,
+                            "unit_price": "1,010.58",
+                            "price_unit": "C",
+                            "extended_price": "$101.06",
+                            "citation_page": 1,
+                            "citation_snippet": "CLAMP-4",
+                        },
+                        {
+                            "sku": "THHN-10",
+                            "description": "#10 THHN Copper Wire",
+                            "quantity": "540",
+                            "uom": None,
+                            "unit_price": "466.66",
+                            "price_unit": "M",
+                            "extended_price": "$252.00",
+                            "citation_page": 1,
+                            "citation_snippet": "THHN-10",
+                        },
+                    ],
+                    "subtotal": "$353.06",
+                    "tax": "$21.18",
+                    "total": "$374.24",
+                    "exclusions_and_notes": [],
+                    "citations": [{"page": 1, "snippet": "Quote No: CEC-3009"}],
+                }
             ],
         )
     )

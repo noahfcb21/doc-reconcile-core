@@ -40,8 +40,8 @@ def test_golden_eval_suite_25_cases_zero_false_approvals(tmp_path: Path) -> None
         cache_dir=tmp_path / "eval_cache",
     )
 
-    assert scorecard.total_cases == 25
-    assert scorecard.passed_cases == 25
+    assert scorecard.total_cases == 28
+    assert scorecard.passed_cases == 28
     assert scorecard.exact_accuracy_pct == 100.0
     assert scorecard.false_approval_count == 0
     assert scorecard.adversarial_total == 4
@@ -203,3 +203,26 @@ def test_llm_client_hardening_tags_think_cache_and_api_errors(tmp_path: Path) ->
             max_attempts=1,
             use_cache=False,
         )
+
+
+def test_eval_runner_fails_when_expected_check_reason_missing(tmp_path: Path) -> None:
+    from doc_reconcile.core.eval_runner import _run_single_case
+
+    samples_dir, cases = generate_golden_corpus(out_dir=tmp_path / "golden_docs")
+    base_case = next(c for c in cases if c.case_id == "quote_05_expired_quote")
+    wrong_reason_case = base_case.model_copy(
+        update={"expected_check_reasons": ["SUBTOTAL_MISMATCH"]}
+    )
+    outcome = _run_single_case(
+        case=wrong_reason_case,
+        samples_dir=samples_dir,
+        eval_out=tmp_path / "eval_out",
+        llm_cache=tmp_path / "eval_cache",
+        mode="offline",
+        live_client=None,
+        reference_date=GOLDEN_REFERENCE_DATE,
+    )
+    assert outcome.actual_status == "PROCESSED_FAIL"
+    assert outcome.passed is False
+    assert outcome.notes is not None and "missing_reasons=SUBTOTAL_MISMATCH" in outcome.notes
+    assert "EXPIRED" in outcome.actual_check_reasons

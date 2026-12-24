@@ -31,6 +31,8 @@ class EvalCaseOutcome(BaseModel):
     actual_status: str
     expected_triage_reason: str | None = None
     actual_triage_reason: str | None = None
+    expected_check_reasons: list[str] = Field(default_factory=list)
+    actual_check_reasons: list[str] = Field(default_factory=list)
     passed: bool
     false_approval: bool
     segment_count: int
@@ -138,9 +140,10 @@ def run_golden_eval(
         outcomes.append(outcome)
         if mode == "live":
             tag = "PASS" if outcome.passed else ("FALSE_APP" if outcome.false_approval else "MISS")
+            suffix = f" ({outcome.notes})" if outcome.notes else ""
             print(
                 f"[{idx:02d}/{total_cases}] {case.case_id}: {outcome.actual_status} "
-                f"(exp={outcome.expected_status}) [{tag}] {outcome.latency_ms}ms",
+                f"(exp={outcome.expected_status}) [{tag}] {outcome.latency_ms}ms{suffix}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -246,9 +249,31 @@ def _run_single_case(
     notes: list[str] = []
     passed = res.status == case.expected_status
 
+    actual_reasons: list[str] = []
+    for ext in res.extractions:
+        for chk in ext.checks:
+            if chk.status != "PASS" and chk.reason:
+                for part in chk.reason.split(";"):
+                    token = part.strip()
+                    if token and token not in actual_reasons:
+                        actual_reasons.append(token)
+
     if case.expected_triage_reason is not None and res.triage_reason != case.expected_triage_reason:
         passed = False
         notes.append(f"triage_reason={res.triage_reason}")
+
+    if case.expected_check_reasons:
+        missing_reasons = [
+            req
+            for req in case.expected_check_reasons
+            if not any(r == req or r.startswith(f"{req}_") for r in actual_reasons)
+        ]
+        if missing_reasons:
+            passed = False
+            notes.append(
+                f"missing_reasons={','.join(missing_reasons)} "
+                f"(actual={','.join(actual_reasons) or 'none'})"
+            )
 
     if res.segment_count < case.expected_min_segments:
         passed = False
@@ -273,6 +298,8 @@ def _run_single_case(
         actual_status=res.status,
         expected_triage_reason=case.expected_triage_reason,
         actual_triage_reason=res.triage_reason,
+        expected_check_reasons=list(case.expected_check_reasons),
+        actual_check_reasons=actual_reasons,
         passed=passed,
         false_approval=false_app,
         segment_count=res.segment_count,

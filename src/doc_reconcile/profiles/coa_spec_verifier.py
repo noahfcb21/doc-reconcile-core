@@ -10,8 +10,10 @@ from doc_reconcile.core.verify import (
     aggregate_status,
     check_not_expired,
     check_numeric_spec,
+    extract_numeric_tokens,
     parse_iso_date,
     verify_citation_in_text,
+    verify_numeric_in_text,
 )
 from doc_reconcile.profiles.base import Citation, ProfileVerificationOutput
 
@@ -105,6 +107,9 @@ class CoASpecVerifierProfile:
 
         checks: list[VerificationCheck] = []
         page_text_by_num = {p.page_number: p.combined_text() for p in segment.pages}
+        page_tokens_by_num = {
+            num: extract_numeric_tokens(txt) for num, txt in page_text_by_num.items()
+        }
 
         # 1. Mandatory reagent identity checks
         for field_name, val in (
@@ -200,6 +205,21 @@ class CoASpecVerifierProfile:
                         else:
                             prev = spec_check.reason or ""
                             spec_check.reason = f"{prev};UNGROUNDED_CITATION".strip(";")
+                    if raw_page is not None:
+                        page_toks = page_tokens_by_num.get(item.citation_page, set())
+                        spec_ok = verify_numeric_in_text(
+                            item.specification, raw_page, page_tokens=page_toks
+                        )
+                        meas_ok = verify_numeric_in_text(
+                            item.measured_value, raw_page, page_tokens=page_toks
+                        )
+                        if not (spec_ok and meas_ok):
+                            if spec_check.status == "PASS":
+                                spec_check.status = "NEEDS_REVIEW"
+                                spec_check.reason = "UNGROUNDED_NUMERIC"
+                            else:
+                                prev = spec_check.reason or ""
+                                spec_check.reason = f"{prev};UNGROUNDED_NUMERIC".strip(";")
 
                 checks.append(spec_check)
                 assay_rows.append(

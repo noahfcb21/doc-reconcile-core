@@ -13,24 +13,24 @@ The system separates **AI extraction** from **deterministic verification**: swap
 3. **CPU Extraction, Single-Pass OCR & Stage 0.5 Splitter (`core/extract.py`, `core/splitter.py`)** — Uses `pdfplumber` and `openpyxl` first (flagging truncated workbooks and uncached `.xlsx` formulas for review), falls back to single-pass `pypdfium2` + Tesseract OCR with word-level confidence scoring on scanned pages, and splits multi-document PDF bundles while skipping boilerplate Terms & Conditions.
 4. **Swappable Cached LLM Adapter (`adapters/llm_client.py`)** — OpenAI-compatible client supporting local Ollama, Strata (`llama.cpp`/MoE), or frontier APIs, atomic disk caching keyed on `(segment_sha256, prompt_sha256, schema_sha256, model_id, reasoning_effort)`, `<think>` stripping, 2-pass Pydantic validation & API-error retries, and `<untrusted_document>` prompt-injection fencing with closing-tag redaction.
 5. **Pluggable Verification Profiles (`profiles/`)** —
-   - **`coa_spec_verifier` (Biotech / Lab QC):** Checks numeric ranges, tolerances, `< LOD` censored assays, scientific unit conversions (`mEU/mL`, `ug/mL`, `mM`), expiration and release-date chronology, QA sign-off, and verbatim citation grounding.
-   - **`quote_normalizer` (B2B / Procurement):** Recomputes `Decimal` line math and cascading subtotals, flags hidden surcharges/exclusions/`FOB: Origin`, aligns fuzzy line descriptions across PDF and `.xlsx` quotes, flags UOM mismatches, and exports yellow-flagged, formula-sanitized `.xlsx` comparison workbooks.
+   - **`coa_spec_verifier` (Biotech / Lab QC):** Checks numeric ranges, tolerances, `< LOD` censored assays, scientific unit conversions (`mEU/mL`, `ug/mL`, `mM`), dedicated `Units` columns, `YYYY-MM` expiration and release-date chronology, QA sign-off, raw-text OOS omission detection, and verbatim + page-level numeric citation grounding.
+   - **`quote_normalizer` (B2B / Procurement):** Recomputes `Decimal` line math (including electrical Accubid `/C`, `/M`, `/E` pricing basis), resolves relative expiration terms (`30 days from proposal date`), enforces page-level and header-total numeric grounding, flags hidden surcharges/exclusions/`FOB: Origin`/bid caveats, aligns fuzzy line descriptions across PDF and `.xlsx` quotes, and exports yellow-flagged, formula-sanitized `.xlsx` comparison workbooks.
 
-## Benchmark Scorecard (25-Document Golden Eval Suite)
+## Benchmark Scorecard (28-Document Golden Eval Suite)
 
-Measured locally on an 8 GB VRAM GPU (RTX 4060 Laptop) + 64 GB DDR5 RAM with `--no-cache` on all live runs:
+Measured locally on an 8 GB VRAM GPU (RTX 4060 Laptop) + 64 GB DDR5 RAM with `--no-cache` on all live runs. The current 28-document suite enforces both exact status and **reason-level check verification** plus page-level and header-total numeric grounding:
 
-| Metric | Offline CI Replay | `qwen2.5-coder:7b` (Ollama) | `abliterant/qwen3.5-rana:9b` (Ollama, `reasoning_effort=none`) | `Qwen4-35B-A3B-Heretic-v3` (Strata, `UD-IQ4_XS`) |
+| Metric | Offline CI Replay (28-doc) | `Qwen4-35B-A3B-Heretic-v3` (Strata, `UD-IQ4_XS`, 28-doc) | `qwen2.5-coder:7b` (Ollama, 25-doc†) | `abliterant/qwen3.5-rana:9b` (Ollama, `reasoning_effort=none`, 25-doc†) |
 | :--- | :--- | :--- | :--- | :--- |
-| Exact Status Accuracy | **25 / 25 (100.00%)** | **24 / 25 (96.00%)** | **25 / 25 (100.00%)** | **25 / 25 (100.00%)** |
+| Exact Status & Reason Accuracy | **28 / 28 (100.00%)** | **28 / 28 (100.00%)** | **24 / 25 (96.00%)†** | **25 / 25 (100.00%)†** |
 | Critical False Approvals | **0** | **0** | **0** | **0** |
 | Adversarial Cases Passed (ZIP bomb, prompt injection, Excel DDE) | **4 / 4** | **4 / 4** | **4 / 4** | **4 / 4** |
 | Schema / API Retries | **0** | **0** | **0** | **0** |
-| Latency (p50 / p95) | **38 ms / 195 ms** | **6.9 s / 11.9 s** | **12.0 s / 21.3 s** | **9.5 s / 16.1 s** |
-| Tokens (Prompt / Completion) | — | 22,049 / 7,763 | 22,234 / 12,252 | 22,476 / 10,956 |
+| Latency (p50 / p95) | **37 ms / 165 ms** | **5.9 s / 9.6 s** | **6.9 s / 11.9 s** | **12.0 s / 21.3 s** |
+| Tokens (Prompt / Completion) | — | 30,919 / 7,328 | 22,049 / 7,763 | 22,234 / 12,252 |
 | API Cost | **$0.00** | **$0.00** | **$0.00** | **$0.00** |
 
-*`qwen2.5-coder:7b`'s sole miss (`coa_03_censored_lod`) failed safe to `PROCESSED_NEEDS_REVIEW` with 0 critical false approvals.*
+*† Measured on the earlier 25-document baseline prior to adding the 3 real-world Step 3.3 fixtures (`coa_10_separate_units_month_exp`, `quote_10_accubid_per_c_m_clean`, `quote_11_accubid_rel_expired`) and reason-level check assertions. `qwen2.5-coder:7b`'s sole miss (`coa_03_censored_lod`) failed safe to `PROCESSED_NEEDS_REVIEW` with 0 critical false approvals.*
 
 ## Quickstart
 
@@ -43,7 +43,7 @@ cp .env.example .env
 # Start PostgreSQL 18 (Podman or Docker), then migrate:
 doc-reconcile migrate
 
-# Verify lint, integration tests, and the 25-document eval suite:
+# Verify lint, integration tests, and the 28-document eval suite:
 ruff check .
 pytest -v
 doc-reconcile eval --mode offline

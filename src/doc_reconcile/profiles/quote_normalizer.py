@@ -17,9 +17,11 @@ from doc_reconcile.core.verify import (
     check_not_expired,
     check_quote_totals,
     convert_unit,
+    extract_numeric_tokens,
     parse_commercial_price,
     parse_decimal,
     verify_citation_in_text,
+    verify_numeric_in_text,
 )
 from doc_reconcile.profiles.base import Citation, ProfileVerificationOutput
 
@@ -217,6 +219,9 @@ class QuoteNormalizerProfile:
 
         checks: list[VerificationCheck] = []
         page_text_by_num = {p.page_number: p.combined_text() for p in segment.pages}
+        page_tokens_by_num = {
+            num: extract_numeric_tokens(txt) for num, txt in page_text_by_num.items()
+        }
         full_text = segment.combined_text()
 
         # 1. Quote identity & validity checks
@@ -300,6 +305,19 @@ class QuoteNormalizerProfile:
                         else:
                             prev = math_chk.reason or ""
                             math_chk.reason = f"{prev};UNGROUNDED_CITATION".strip(";")
+                    if raw_page is not None:
+                        page_toks = page_tokens_by_num.get(item.citation_page, set())
+                        nums_ok = all(
+                            verify_numeric_in_text(val, raw_page, page_tokens=page_toks)
+                            for val in (item.quantity, item.unit_price, item.extended_price)
+                        )
+                        if not nums_ok:
+                            if math_chk.status == "PASS":
+                                math_chk.status = "NEEDS_REVIEW"
+                                math_chk.reason = "UNGROUNDED_NUMERIC"
+                            else:
+                                prev = math_chk.reason or ""
+                                math_chk.reason = f"{prev};UNGROUNDED_NUMERIC".strip(";")
 
                 checks.append(math_chk)
 
@@ -345,6 +363,45 @@ class QuoteNormalizerProfile:
                 stated_tax=combined_charges,
                 stated_total=extracted.total,
             )
+            segment_tokens = (
+                set().union(*page_tokens_by_num.values()) if page_tokens_by_num else set()
+            )
+            sub_ungrounded = (
+                extracted.subtotal is not None
+                and not verify_numeric_in_text(
+                    extracted.subtotal, None, page_tokens=segment_tokens
+                )
+            )
+            tot_ungrounded = (
+                extracted.total is not None
+                and not verify_numeric_in_text(
+                    extracted.total, None, page_tokens=segment_tokens
+                )
+            )
+            charges_ungrounded = any(
+                raw_val is not None
+                and (dec_val is None or dec_val != 0)
+                and not verify_numeric_in_text(raw_val, None, page_tokens=segment_tokens)
+                for raw_val, dec_val in (
+                    (extracted.tax, parse_decimal(extracted.tax)),
+                    (extracted.shipping, parse_decimal(extracted.shipping)),
+                )
+            )
+            for t_chk in totals_checks:
+                bad_header = (
+                    (t_chk.check_name == "quote_subtotal" and sub_ungrounded)
+                    or (
+                        t_chk.check_name == "quote_grand_total"
+                        and (tot_ungrounded or charges_ungrounded)
+                    )
+                )
+                if bad_header:
+                    if t_chk.status == "PASS":
+                        t_chk.status = "NEEDS_REVIEW"
+                        t_chk.reason = "UNGROUNDED_NUMERIC"
+                    else:
+                        prev = t_chk.reason or ""
+                        t_chk.reason = f"{prev};UNGROUNDED_NUMERIC".strip(";")
             checks.extend(totals_checks)
 
         # 4. Hidden exclusions, surcharges, and FOB Origin flags

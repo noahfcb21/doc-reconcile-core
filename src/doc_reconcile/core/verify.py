@@ -717,6 +717,86 @@ def verify_citation_in_text(snippet: str | None, page_text: str | None) -> bool:
     flat_page = " ".join(norm_page.replace("\\|", " ").replace("|", " ").split())
     return flat_snippet in flat_page
 
+_PAREN_NEG_RE = re.compile(
+    r"(?<![A-Za-z0-9.])\(\s*(?:"
+    r"(?:(?:USD|EUR|GBP|CAD)\s*[$€£]?|[$€£])\s*"
+    r"(?P<num_c>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"|(?P<num_d>(?:\d{1,3}(?:,\d{3})+|\d+)\.\d+|\.\d+)"
+    r")(?P<exp>[eE][+-]?\d+)?\s*\)(?![0-9.])"
+)
+_SIGNED_NEG_RE = re.compile(
+    r"(?:^|(?<=[\s|:(]))(?:(?:USD|EUR|GBP|CAD)\s*)?(?:-[$€£]|[$€£]-|-)"
+    r"(?P<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?P<exp>[eE][+-]?\d+)?(?![0-9.])"
+)
+_UNSIGNED_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9.,])(?<![A-Za-z]-)(?:(?:USD|EUR|GBP|CAD)\s*)?[$€£]?\s*"
+    r"(?P<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?P<exp>[eE][+-]?\d+)?(?![0-9.])"
+)
+
+
+def _parse_token_decimal(
+    num_str: str, exp_str: str | None, *, negative: bool = False
+) -> Decimal | None:
+    try:
+        val = Decimal(num_str.replace(",", "") + (exp_str or ""))
+    except InvalidOperation:
+        return None
+    if negative:
+        val = -val
+    return Decimal(0) if val == 0 else val
+
+
+def extract_numeric_tokens(text: str | None) -> set[Decimal]:
+    if not text:
+        return set()
+    tokens: set[Decimal] = set()
+    occupied: list[tuple[int, int]] = []
+
+    for m in _PAREN_NEG_RE.finditer(text):
+        num_str = m.group("num_c") or m.group("num_d")
+        val = _parse_token_decimal(num_str, m.group("exp"), negative=True)
+        if val is not None:
+            tokens.add(val)
+            occupied.append((m.start(), m.end()))
+
+    for m in _SIGNED_NEG_RE.finditer(text):
+        if any(s <= m.start() < e for s, e in occupied):
+            continue
+        val = _parse_token_decimal(m.group("num"), m.group("exp"), negative=True)
+        if val is not None:
+            tokens.add(val)
+            occupied.append((m.start(), m.end()))
+
+    for m in _UNSIGNED_NUM_RE.finditer(text):
+        if any(s <= m.start() < e for s, e in occupied):
+            continue
+        val = _parse_token_decimal(m.group("num"), m.group("exp"), negative=False)
+        if val is not None:
+            tokens.add(val)
+
+    return tokens
+
+
+def verify_numeric_in_text(
+    raw_value: str | None,
+    page_text: str | None,
+    *,
+    page_tokens: set[Decimal] | None = None,
+) -> bool:
+    if raw_value is None:
+        return True
+    val_tokens = extract_numeric_tokens(str(raw_value))
+    if not val_tokens:
+        return True
+    resolved_page_tokens = (
+        page_tokens if page_tokens is not None else extract_numeric_tokens(page_text)
+    )
+    if not resolved_page_tokens:
+        return False
+    return val_tokens.issubset(resolved_page_tokens)
+
 
 def aggregate_status(checks: list[VerificationCheck]) -> CheckStatus:
     if any(c.status == "FAIL" for c in checks):

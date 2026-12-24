@@ -460,3 +460,171 @@ def test_relative_quote_expiration_and_accubid_per_c_m_pricing() -> None:
     err = check_line_item_math("conduit_err", "2", "$82.00", "$184.00", uom="C")
     assert err.status == "FAIL"
     assert err.reason == "LINE_MATH_MISMATCH"
+
+
+def test_page_level_numeric_grounding_blocks_borrowing_and_sign_flips() -> None:
+    from doc_reconcile.core.verify import extract_numeric_tokens, verify_numeric_in_text
+
+    # Anti-borrowing: fabricated plug row ($50.00) must NOT match $150.00 or $200.00
+    quote_page = (
+        "BRK-20 | 20A Circuit Breaker | 10 | EA | $15.00 | $150.00\n"
+        "Subtotal: $200.00 Tax: $12.00 Total: $212.00"
+    )
+    assert verify_numeric_in_text("$150.00", quote_page) is True
+    assert verify_numeric_in_text("$50.00", quote_page) is False
+
+    # Alphanumeric SKU digits & thousands substrings must NOT ground fabricated prices
+    assert verify_numeric_in_text("48", "Alternate Option (V48M28T2216, T-1 N3R)") is False
+    assert verify_numeric_in_text("250", "Total: $1,250.00") is False
+
+    # Sign flips must fail; accounting negatives & Accubid /C /M /E suffixes must pass
+    assert verify_numeric_in_text("150.00", "Credit: ($150.00)") is False
+    assert verify_numeric_in_text("-150.00", "Charge: $150.00") is False
+    assert verify_numeric_in_text("-33000.00", "DEDUCT ($33,000.00) TO CHANGE XFMR") is True
+    assert verify_numeric_in_text("-2,145.70", "CONDUIT -150 1,430.47C -2,145.70") is True
+    assert verify_numeric_in_text("727.17C", 'STRUT CLAMP 17 727.17C 123.62') is True
+    assert verify_numeric_in_text("150.00", "400A DISCO SWITCH 1 150.00E 150.00") is True
+
+    # Prose counts like (1) stay positive; range dashes do not invert upper bounds
+    assert verify_numeric_in_text("1", "Add (1) 400A, 600V fused disconnect switch") is True
+    assert verify_numeric_in_text("1.05", "Molarity | 0.95 - 1.05 M") is True
+    assert verify_numeric_in_text("7.40", "pH | 7.30 - 7.50 | 7.95") is False
+
+    # Censored LOD, scientific notation, qualitative strings, and pre-extracted token cache
+    coa_page = "Endotoxin | < 0.05 EU/mL | < .05 EU/mL\nImpurity | < 0.05 | 0.015\nClear"
+    toks = extract_numeric_tokens(coa_page)
+    assert verify_numeric_in_text("< 0.05 EU/mL", None, page_tokens=toks) is True
+    assert verify_numeric_in_text("1.5e-2", None, page_tokens=toks) is True
+    assert verify_numeric_in_text("Passes", coa_page) is True
+
+
+def test_citation_borrowing_blocked_in_coa_and_quote_profiles() -> None:
+    from doc_reconcile.core.verify import verify_numeric_in_text
+
+    # SKU-hyphen digit must not leak (BRK-20 cannot ground $20.00)
+    assert verify_numeric_in_text("$20.00", "BRK-20 | Breaker | 10 | EA | $15.00 | $150.00") is False
+
+    # Attack 1 (Quote): LLM invents 1 x $50.00 plug row while borrowing real Subtotal citation
+    quote_page = ExtractedPage(
+        page_number=1,
+        extraction_method="native_pdf",
+        text=(
+            "VENDOR QUOTE - POTOMAC ELECTRIC\n"
+            "Quote No: PE-3100 Valid Until: 2026-12-31 FOB: Destination\n"
+            "BRK-20 | Circuit Breaker | 10 | EA | $15.00 | $150.00\n"
+            "Subtotal: $200.00 Tax: $12.00 Total: $212.00"
+        ),
+    )
+    q_seg = DocumentSegment(
+        segment_index=0,
+        detected_type="QUOTE",
+        page_start=1,
+        page_end=1,
+        segment_sha256="q_borrow_sha",
+        pages=[quote_page],
+    )
+    q_ext = QuoteExtraction(
+        vendor_name="POTOMAC ELECTRIC",
+        quote_number="PE-3100",
+        valid_until="2026-12-31",
+        fob_terms="Destination",
+        subtotal="$200.00",
+        tax="$12.00",
+        total="$212.00",
+        line_items=[
+            QuoteLineItem(
+                sku="BRK-20",
+                description="Circuit Breaker",
+                quantity="10",
+                uom="EA",
+                unit_price="$15.00",
+                extended_price="$150.00",
+                citation_page=1,
+                citation_snippet="BRK-20",
+            ),
+            QuoteLineItem(
+                sku=None,
+                description="Fabricated plug row",
+                quantity="1",
+                uom="EA",
+                unit_price="$50.00",
+                extended_price="$50.00",
+                citation_page=1,
+                citation_snippet="Subtotal: $200.00 Tax: $12.00 Total: $212.00",
+            ),
+        ],
+    )
+    q_out = QuoteNormalizerProfile().verify(q_ext, q_seg, reference_date=date(2026, 12, 20))
+    assert q_out.overall_status == "NEEDS_REVIEW"
+    plug_chk = next(c for c in q_out.checks if c.check_name == "line_math:row_2")
+    assert plug_chk.status == "NEEDS_REVIEW"
+    assert plug_chk.reason == "UNGROUNDED_NUMERIC"
+
+    # Attack 2 (CoA): LLM forges in-spec pH 7.40 on an OOS 7.95 lot while citing real row prefix
+    coa_page = ExtractedPage(
+        page_number=1,
+        extraction_method="native_pdf",
+        text=(
+            "Certificate of Analysis\n"
+            "Product: Buffer Lot: L-99 Release: 2026-01-01 Expiration: 2028-01-01\n"
+            "pH | 7.30 - 7.50 | 7.95\n"
+            "QA Sign-Off: Dr. K. Patel"
+        ),
+    )
+    c_seg = DocumentSegment(
+        segment_index=0,
+        detected_type="COA",
+        page_start=1,
+        page_end=1,
+        segment_sha256="c_borrow_sha",
+        pages=[coa_page],
+    )
+    c_ext = CoAExtraction(
+        product_name="Buffer",
+        lot_number="L-99",
+        release_date="2026-01-01",
+        expiration_date="2028-01-01",
+        qa_signoff="Dr. K. Patel",
+        test_results=[
+            CoATestResult(
+                parameter="pH",
+                specification="7.30 - 7.50",
+                measured_value="7.40",
+                citation_page=1,
+                citation_snippet="pH | 7.30 - 7.50",
+            )
+        ],
+    )
+    c_out = CoASpecVerifierProfile().verify(c_ext, c_seg, reference_date=date(2026, 12, 20))
+    assert c_out.overall_status == "NEEDS_REVIEW"
+    ph_chk = next(c for c in c_out.checks if c.check_name == "spec:pH")
+    assert ph_chk.status == "NEEDS_REVIEW"
+    assert ph_chk.reason == "UNGROUNDED_NUMERIC"
+
+    # Attack 3 (Quote header forgery): LLM alters subtotal/total to hide $50 subtotal drift
+    forged_hdr = QuoteExtraction(
+        vendor_name="POTOMAC ELECTRIC",
+        quote_number="PE-3100",
+        valid_until="2026-12-31",
+        fob_terms="Destination",
+        subtotal="$150.00",
+        tax="$12.00",
+        total="$162.00",
+        line_items=[
+            QuoteLineItem(
+                sku="BRK-20",
+                description="Circuit Breaker",
+                quantity="10",
+                uom="EA",
+                unit_price="$15.00",
+                extended_price="$150.00",
+                citation_page=1,
+                citation_snippet="BRK-20",
+            ),
+        ],
+    )
+    hdr_out = QuoteNormalizerProfile().verify(forged_hdr, q_seg, reference_date=date(2026, 12, 20))
+    assert hdr_out.overall_status == "NEEDS_REVIEW"
+    gt_chk = next(c for c in hdr_out.checks if c.check_name == "quote_grand_total")
+    assert gt_chk.status == "NEEDS_REVIEW"
+    assert gt_chk.reason == "UNGROUNDED_NUMERIC"

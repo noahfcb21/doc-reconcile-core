@@ -8,3 +8,7 @@ __pycache__/
 cache/
 output/
 samples/private/
+PROJECT_HANDOFF.md
+samples/golden/
+samples/raw/
+samples/real_world/
