@@ -62,7 +62,7 @@ doc-reconcile compare samples/raw/quote_clean_vendor_a.pdf samples/raw/quote_mat
 doc-reconcile eval --mode live --model-profile local --model qwen2.5-coder:7b --no-cache
 doc-reconcile eval --mode live --model-profile local --base-url http://127.0.0.1:8085/v1 --model Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-IQ4_XS --no-cache
 
-# Start the FastAPI async job server
+# Start the FastAPI async job server & local Review Console (open http://127.0.0.1:8000)
 uvicorn doc_reconcile.api:app --host 127.0.0.1 --port 8000
 ~~~
 

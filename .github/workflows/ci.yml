@@ -55,5 +55,5 @@ jobs:
       - name: Run integration and unit tests
         run: pytest -v
 
-      - name: Run 24-document offline Golden Eval Suite
+      - name: Run 28-document offline Golden Eval Suite
         run: doc-reconcile eval --mode offline
