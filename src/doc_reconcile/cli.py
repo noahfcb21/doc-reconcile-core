@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _add_llm_override_args(cmp_p)
 
-    eval_p = sub.add_parser("eval", help="Run the 25-document Golden Eval Suite")
+    eval_p = sub.add_parser("eval", help="Run the 28-document Golden Eval Suite")
     eval_p.add_argument(
         "--mode",
         default="offline",

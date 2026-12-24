@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
+from doc_reconcile import __version__
 from doc_reconcile.adapters.llm_client import LLMClient
 from doc_reconcile.core.config import PROJECT_ROOT, settings
 from doc_reconcile.core.db import close_pools, get_connection, run_migrations
@@ -37,7 +38,9 @@ logger = logging.getLogger(__name__)
 UPLOAD_DIR = PROJECT_ROOT / "cache" / "uploads"
 REPORT_DIR = PROJECT_ROOT / "output" / "api_reports"
 UPLOAD_CHUNK_BYTES = 65_536
-_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOCAL_HOSTS = frozenset(
+    {"127.0.0.1", "localhost", "::1", "host.containers.internal", "host.docker.internal"}
+)
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _LLM_JOB_LOCK = threading.Lock()
 
@@ -49,7 +52,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     close_pools()
 
 
-app = FastAPI(title="doc-reconcile-core", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="doc-reconcile-core", version=__version__, lifespan=lifespan)
 
 
 class JobAcceptedResponse(BaseModel):
@@ -299,7 +302,7 @@ def detect_local_models(
         resp = httpx.get(f"{target}/models", timeout=5.0)
         resp.raise_for_status()
         body = resp.json()
-    except Exception as exc:
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Failed to query {target}/models: {exc}",

@@ -1,3 +1,4 @@
+import atexit
 import hashlib
 import os
 import threading
@@ -37,6 +38,9 @@ def close_pools() -> None:
         pool.close()
 
 
+atexit.register(close_pools)
+
+
 @contextmanager
 def get_connection(database_url: str | None = None) -> Iterator[psycopg.Connection]:
     pool = get_pool(database_url)
@@ -44,11 +48,60 @@ def get_connection(database_url: str | None = None) -> Iterator[psycopg.Connecti
         yield conn
 
 
-def run_migrations(migrations_dir: Path | None = None) -> list[str]:
+def run_migrations(
+    migrations_dir: Path | None = None,
+    database_url: str | None = None,
+) -> list[str]:
     mig_dir = migrations_dir or (PROJECT_ROOT / "migrations")
-    applied_now: list[str] = []
+    sql_files = sorted(mig_dir.glob("*.sql"))
+    if not sql_files:
+        raise RuntimeError(f"No SQL migration files found in {mig_dir}")
 
-    with get_connection() as conn, conn.transaction():
+    planned = [
+        (
+            sql_file,
+            sql := sql_file.read_text(encoding="utf-8"),
+            hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+        )
+        for sql_file in sql_files
+    ]
+
+    # Fast read-only verification path: lets least-privilege runtime roles
+    # (SELECT-only on schema_migrations) verify checksums and boot without DDL.
+    with get_connection(database_url) as conn:
+        col_row = conn.execute(
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'schema_migrations'
+              AND column_name = 'checksum_sha256';
+            """
+        ).fetchone()
+        if col_row is not None:
+            rows = conn.execute(
+                "SELECT filename, checksum_sha256 FROM schema_migrations;"
+            ).fetchall()
+            already_applied = {row[0]: row[1] for row in rows}
+            needs_write = False
+            for sql_file, _sql, checksum in planned:
+                if sql_file.name not in already_applied:
+                    needs_write = True
+                    break
+                stored = already_applied[sql_file.name]
+                if stored is None:
+                    needs_write = True
+                    break
+                if stored != checksum:
+                    raise RuntimeError(
+                        f"Migration checksum mismatch for {sql_file.name}: "
+                        "already-applied SQL file was modified."
+                    )
+            if not needs_write:
+                return []
+
+    applied_now: list[str] = []
+    with get_connection(database_url) as conn, conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s);", (_MIGRATION_LOCK_ID,))
         conn.execute(
             """
@@ -71,10 +124,7 @@ def run_migrations(migrations_dir: Path | None = None) -> list[str]:
         ).fetchall()
         already_applied = {row[0]: row[1] for row in rows}
 
-        for sql_file in sorted(mig_dir.glob("*.sql")):
-            sql = sql_file.read_text(encoding="utf-8")
-            checksum = hashlib.sha256(sql.encode("utf-8")).hexdigest()
-
+        for sql_file, sql, checksum in planned:
             if sql_file.name in already_applied:
                 stored = already_applied[sql_file.name]
                 if stored is None:

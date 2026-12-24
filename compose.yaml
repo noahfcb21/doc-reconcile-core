@@ -23,7 +23,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-reconcile}:${POSTGRES_PASSWORD:-change_me_local_dev}@postgres:5432/${POSTGRES_DB:-doc_reconcile}
       MODEL_PROFILE: ${MODEL_PROFILE:-local}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.containers.internal:11434/v1}
-      LOCAL_MODEL: ${LOCAL_MODEL:-qwen3.5-rana:9b}
+      LOCAL_MODEL: ${LOCAL_MODEL:-abliterant/qwen3.5-rana:9b}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

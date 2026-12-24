@@ -1,11 +1,12 @@
 import os
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 import pytest
 
-from doc_reconcile.core.config import PROJECT_ROOT
-from doc_reconcile.core.db import get_connection
+from doc_reconcile.core.config import PROJECT_ROOT, resolve_project_root
+from doc_reconcile.core.db import get_connection, run_migrations
 
 
 def _build_app_role_url(owner_url: str) -> str:
@@ -22,6 +23,8 @@ def test_least_privilege_app_role_cannot_mutate_or_bypass_audit_trigger() -> Non
         owner_conn.execute(sql)
 
     app_url = _build_app_role_url(os.environ["DATABASE_URL"])
+    # Least-privilege runtime role must pass startup migration check without DDL
+    assert run_migrations(database_url=app_url) == []
 
     with psycopg.connect(app_url) as app_conn:
         with app_conn.transaction():
@@ -73,9 +76,20 @@ def test_ci_workflow_containerfile_and_readme_guardrails() -> None:
     container_text = (PROJECT_ROOT / "Containerfile").read_text(encoding="utf-8")
     assert "USER appuser" in container_text
     assert "tesseract-ocr" in container_text
+    assert "DOC_RECONCILE_ROOT=/app" in container_text
 
     compose_text = (PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert "127.0.0.1:8000:8000" in compose_text
 
     readme_text = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     assert "NOT FDA 21 CFR Part 11" in readme_text
+
+
+def test_resolve_project_root_respects_env_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    custom_root = tmp_path / "app_root"
+    custom_root.mkdir()
+    monkeypatch.setenv("DOC_RECONCILE_ROOT", str(custom_root))
+    assert resolve_project_root() == custom_root.resolve()
