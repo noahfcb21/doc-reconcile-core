@@ -693,3 +693,70 @@ def test_ungrounded_price_unit_c_not_divided_by_100() -> None:
     assert con_chk.actual == "184.00"
     assert sub_chk.expected == "276.50"
     assert sub_chk.actual == "296.50"
+
+
+def test_triage_rejects_renamed_zip_and_spoofed_xlsx_header(tmp_path: Path) -> None:
+    import struct
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    from doc_reconcile.core.triage import triage_document
+
+    # 1. Plain ZIP renamed to .xlsx lacks [Content_Types].xml (previously uncaught KeyError)
+    fake_xlsx = tmp_path / "renamed.xlsx"
+    with ZipFile(fake_xlsx, "w", compression=ZIP_DEFLATED) as zf:
+        zf.writestr("notes.txt", b"not a workbook")
+    res_fake = triage_document(fake_xlsx)
+    assert res_fake.status == "MANUAL_REVIEW"
+    assert res_fake.reason == "CORRUPT_XLSX"
+
+    # 2. Spoofed uncompressed size header caught during bounded stream verification
+    spoof_path = tmp_path / "spoofed_header.xlsx"
+    with ZipFile(spoof_path, "w", compression=ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", b"<Types/>")
+        zf.writestr("xl/worksheets/sheet1.xml", b"A" * 50_000)
+    raw = bytearray(spoof_path.read_bytes())
+    target = b"xl/worksheets/sheet1.xml"
+    lfh = raw.find(target) - 30
+    cdh = raw.find(target, lfh + 31) - 46
+    struct.pack_into("<I", raw, lfh + 22, 100)
+    struct.pack_into("<I", raw, cdh + 24, 100)
+    spoof_path.write_bytes(raw)
+    res_spoof = triage_document(spoof_path, max_xlsx_uncompressed_bytes=10_000)
+    assert res_spoof.status == "MANUAL_REVIEW"
+    assert res_spoof.reason in ("CORRUPT_XLSX", "XLSX_ZIP_BOMB_RISK")
+
+
+def test_llm_client_recovers_from_corrupt_cache_file(tmp_path: Path) -> None:
+    import json
+
+    from pydantic import BaseModel
+
+    from doc_reconcile.adapters.llm_client import LLMClient, _compute_cache_key
+
+    class _Mini(BaseModel):
+        answer: str
+
+    calls = 0
+
+    def stub(_messages: list[dict[str, str]], _model_id: str) -> tuple[str, int, int]:
+        nonlocal calls
+        calls += 1
+        return json.dumps({"answer": "recovered"}), 10, 5
+
+    cache_dir = tmp_path / "llm_cache"
+    client = LLMClient(profile="local", cache_dir=cache_dir, completion_fn=stub)
+    key = _compute_cache_key(
+        "seg_corrupt_sha", "sys", _Mini.model_json_schema(), client.model_id
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / f"{key}.json").write_text("{corrupt json", encoding="utf-8")
+
+    res = client.extract_structured(
+        segment_text="hello",
+        segment_sha256="seg_corrupt_sha",
+        system_prompt="sys",
+        response_model=_Mini,
+    )
+    assert res.cache_hit is False
+    assert res.parsed.answer == "recovered"
+    assert calls == 1

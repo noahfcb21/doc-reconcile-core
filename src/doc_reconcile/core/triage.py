@@ -1,3 +1,4 @@
+import zlib
 from pathlib import Path
 from uuid import UUID
 from zipfile import BadZipFile, ZipFile
@@ -163,17 +164,33 @@ def triage_document(
             infos = zf.infolist()
             if len(infos) > max_xlsx_entries:
                 return finish("MANUAL_REVIEW", reason="XLSX_ZIP_BOMB_RISK")
-            uncompressed = sum(info.file_size for info in infos)
-            if uncompressed > max_xlsx_uncompressed_bytes:
+            if sum(info.file_size for info in infos) > max_xlsx_uncompressed_bytes:
                 return finish("MANUAL_REVIEW", reason="XLSX_ZIP_BOMB_RISK")
-    except (BadZipFile, OSError, ValueError):
+            names = {info.filename for info in infos}
+            if "[Content_Types].xml" not in names:
+                return finish("MANUAL_REVIEW", reason="CORRUPT_XLSX")
+
+            actual_uncompressed = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                if info.flag_bits & 0x1:
+                    return finish("MANUAL_REVIEW", reason="ENCRYPTED_XLSX")
+                with zf.open(info, "r") as member:
+                    while chunk := member.read(65_536):
+                        actual_uncompressed += len(chunk)
+                        if actual_uncompressed > max_xlsx_uncompressed_bytes:
+                            return finish("MANUAL_REVIEW", reason="XLSX_ZIP_BOMB_RISK")
+    except RuntimeError:
+        return finish("MANUAL_REVIEW", reason="ENCRYPTED_XLSX")
+    except (BadZipFile, OSError, ValueError, zlib.error):
         return finish("MANUAL_REVIEW", reason="CORRUPT_XLSX")
 
     wb = None
     try:
         wb = load_workbook(filename=path, read_only=True, data_only=True)
         sheet_count = len(wb.sheetnames)
-    except (InvalidFileException, BadZipFile, OSError, ValueError):
+    except (InvalidFileException, BadZipFile, KeyError, OSError, ValueError, zlib.error):
         return finish("MANUAL_REVIEW", reason="CORRUPT_XLSX")
     finally:
         if wb is not None:

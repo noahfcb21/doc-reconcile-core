@@ -85,11 +85,17 @@ def _open_pdfium(path: Path) -> pdfium.PdfDocument:
 def _ocr_pdf_page(path: Path, page_index: int, scale: float = 2.5) -> tuple[str, float | None]:
     pdf = _open_pdfium(path)
     page = None
+    bitmap = None
     try:
         page = pdf[page_index]
-        bitmap = page.render(scale=scale)
+        width, height = page.get_size()
+        long_edge = max(width, height, 1.0)
+        effective_scale = min(scale, 3600.0 / long_edge)
+        bitmap = page.render(scale=effective_scale)
         pil_img = bitmap.to_pil()
     finally:
+        if bitmap is not None:
+            bitmap.close()
         if page is not None:
             page.close()
         pdf.close()

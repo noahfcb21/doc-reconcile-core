@@ -135,6 +135,7 @@ class LLMClient:
                 base_url=self._base_url,
                 api_key=self._api_key,
                 timeout=self.timeout_seconds,
+                max_retries=0,
             )
 
         req_kwargs: dict[str, object] = {
@@ -148,6 +149,8 @@ class LLMClient:
             req_kwargs["reasoning_effort"] = self.reasoning_effort
 
         resp = self._client.chat.completions.create(**req_kwargs)  # type: ignore[arg-type]
+        if not resp.choices:
+            raise StructuredExtractionError("Provider returned empty choices list")
         self._last_finish_reason = resp.choices[0].finish_reason
         content = resp.choices[0].message.content or ""
         usage = resp.usage
@@ -175,19 +178,22 @@ class LLMClient:
         t0 = time.perf_counter()
         effective_cache = use_cache and self.default_use_cache
         if effective_cache and cache_file.is_file():
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            parsed = response_model.model_validate(cached["parsed"])
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            return LLMExtractionResult[T](
-                parsed=parsed,
-                model_id=self.model_id,
-                cache_key=cache_key,
-                cache_hit=True,
-                attempts=0,
-                prompt_tokens=0,
-                completion_tokens=0,
-                latency_ms=latency_ms,
-            )
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                parsed = response_model.model_validate(cached["parsed"])
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                return LLMExtractionResult[T](
+                    parsed=parsed,
+                    model_id=self.model_id,
+                    cache_key=cache_key,
+                    cache_hit=True,
+                    attempts=0,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    latency_ms=latency_ms,
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                cache_file.unlink(missing_ok=True)
 
         guarded_system = (
             f"{system_prompt.strip()}\n\n"
