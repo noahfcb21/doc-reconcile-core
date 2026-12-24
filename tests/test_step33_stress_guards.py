@@ -628,3 +628,68 @@ def test_citation_borrowing_blocked_in_coa_and_quote_profiles() -> None:
     gt_chk = next(c for c in hdr_out.checks if c.check_name == "quote_grand_total")
     assert gt_chk.status == "NEEDS_REVIEW"
     assert gt_chk.reason == "UNGROUNDED_NUMERIC"
+
+
+def test_ungrounded_price_unit_c_not_divided_by_100() -> None:
+    # Even if an LLM puts UOM 'C' into price_unit on a quote containing '90C' wire ratings,
+    # the verifier must not divide $82.00 by 100 when '82.00C' or 'PriceU' is absent.
+    page = ExtractedPage(
+        page_number=1,
+        extraction_method="native_pdf",
+        text=(
+            "QUOTATION - MID-ATLANTIC WHOLESALE\n"
+            "Quote Ref: MAW-44210 Date: 2026-11-14 Valid Until: 2026-12-31\n"
+            "CON-75 | 0.75in THHN 90C Conduit (100ft) | 2 | C | $82.00 | $184.00\n"
+            "JB-400 | 4x4 Junction Box | 50 | EA | $2.25 | $112.50\n"
+            "Subtotal: $296.50 Tax: $17.79 Total: $314.29"
+        ),
+    )
+    seg = DocumentSegment(
+        segment_index=0,
+        detected_type="QUOTE",
+        page_start=1,
+        page_end=1,
+        segment_sha256="q3_price_unit_guard_sha",
+        pages=[page],
+    )
+    ext = QuoteExtraction(
+        vendor_name="MID-ATLANTIC WHOLESALE",
+        quote_number="MAW-44210",
+        quote_date="2026-11-14",
+        valid_until="2026-12-31",
+        subtotal="$296.50",
+        tax="$17.79",
+        total="$314.29",
+        line_items=[
+            QuoteLineItem(
+                sku="CON-75",
+                description="0.75in THHN 90C Conduit (100ft)",
+                quantity="2",
+                uom=None,
+                price_unit="C",
+                unit_price="$82.00",
+                extended_price="$184.00",
+                citation_page=1,
+                citation_snippet="CON-75",
+            ),
+            QuoteLineItem(
+                sku="JB-400",
+                description="4x4 Junction Box",
+                quantity="50",
+                uom="EA",
+                price_unit=None,
+                unit_price="$2.25",
+                extended_price="$112.50",
+                citation_page=1,
+                citation_snippet="JB-400",
+            ),
+        ],
+    )
+    out = QuoteNormalizerProfile().verify(ext, seg, reference_date=date(2026, 12, 20))
+    assert out.overall_status == "FAIL"
+    con_chk = next(c for c in out.checks if c.check_name == "line_math:CON-75")
+    sub_chk = next(c for c in out.checks if c.check_name == "quote_subtotal")
+    assert con_chk.expected == "164.00"
+    assert con_chk.actual == "184.00"
+    assert sub_chk.expected == "276.50"
+    assert sub_chk.actual == "296.50"

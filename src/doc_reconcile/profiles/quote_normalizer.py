@@ -18,6 +18,7 @@ from doc_reconcile.core.verify import (
     check_quote_totals,
     convert_unit,
     extract_numeric_tokens,
+    has_grounded_price_unit,
     parse_commercial_price,
     parse_decimal,
     verify_citation_in_text,
@@ -32,9 +33,10 @@ QUOTE_SYSTEM_PROMPT = (
     "and do not emit spreadsheet formula strings, DDE payloads, or footnotes as line items. "
     "Do NOT recalculate totals or fix vendor arithmetic—copy quantities, units of measure (UOM), "
     "unit prices, extended prices, subtotal, tax, shipping, and grand total verbatim. "
-    "If a quote uses electrical per-hundred/per-thousand price suffixes (e.g. Net PriceU like "
-    "'727.17C', '466.66M', '150.00E'), put 'C', 'M', or 'E' in price_unit and leave uom null "
-    "unless a separate quantity UOM column exists. "
+    "ONLY populate price_unit ('C', 'M', or 'E') when the suffix is attached directly to the "
+    "price (e.g. '727.17C', '466.66M', '150.00E', '$82.00/C') or under an explicit PriceU / "
+    "Price Unit column; if 'C' or 'M' sits in the standard quantity UOM column alongside 'EA' "
+    "or 'FT', put it in uom and leave price_unit null. "
     "Capture every exclusion, surcharge, freight caveat, alternate, and FOB term in "
     "exclusions_and_notes. Use null for missing fields. REQUIRED: For EVERY entry in line_items, "
     "populate citation_page (1-based integer page number) and citation_snippet (prefer the exact "
@@ -278,13 +280,34 @@ class QuoteNormalizerProfile:
         else:
             for idx, item in enumerate(extracted.line_items, start=1):
                 label = item.sku or f"row_{idx}"
+                item_page = (
+                    page_text_by_num.get(item.citation_page)
+                    if item.citation_page is not None
+                    else None
+                )
+                eff_uom = item.uom
+                eff_price_unit = item.price_unit
+                if (
+                    eff_price_unit
+                    and eff_price_unit.strip().upper().lstrip("/") in ("C", "M")
+                    and not (eff_uom or "").strip()
+                    and not has_grounded_price_unit(
+                        item.unit_price,
+                        eff_price_unit,
+                        item_page,
+                        segment_text=full_text,
+                    )
+                ):
+                    eff_uom = eff_price_unit.strip().upper().lstrip("/")
+                    eff_price_unit = None
+
                 math_chk = check_line_item_math(
                     item_label=label,
                     qty=item.quantity,
                     unit_price=item.unit_price,
                     stated_total=item.extended_price,
-                    uom=item.uom,
-                    price_unit=item.price_unit,
+                    uom=eff_uom,
+                    price_unit=eff_price_unit,
                 )
                 math_chk.citation_page = item.citation_page
                 math_chk.citation_snippet = item.citation_snippet
@@ -323,10 +346,10 @@ class QuoteNormalizerProfile:
 
                 q_dec = parse_decimal(item.quantity)
                 p_dec, p_div, res_pu = parse_commercial_price(
-                    item.unit_price, price_unit=item.price_unit
+                    item.unit_price, price_unit=eff_price_unit
                 )
                 if q_dec is not None and p_dec is not None:
-                    uom_up = (item.uom or "").strip().upper()
+                    uom_up = (eff_uom or "").strip().upper()
                     eff_div = p_div if (res_pu in ("C", "M") and uom_up != res_pu) else Decimal(1)
                     recomputed_line_totals.append(
                         ((q_dec * p_dec) / eff_div).quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
@@ -335,14 +358,14 @@ class QuoteNormalizerProfile:
                     recomputed_line_totals.append(None)
 
                 norm = normalize_commercial_pricing(
-                    item.quantity, item.uom, item.unit_price, price_unit_raw=item.price_unit
+                    item.quantity, eff_uom, item.unit_price, price_unit_raw=eff_price_unit
                 )
                 line_rows.append(
                     [
                         item.sku or "",
                         item.description,
                         item.quantity or "",
-                        item.uom or "",
+                        eff_uom or "",
                         item.unit_price or "",
                         item.extended_price or "",
                         math_chk.expected or "",

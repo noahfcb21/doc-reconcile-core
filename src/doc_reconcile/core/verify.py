@@ -798,6 +798,49 @@ def verify_numeric_in_text(
     return val_tokens.issubset(resolved_page_tokens)
 
 
+_EXPLICIT_PRICE_UNIT_HEADER_RE = re.compile(
+    r"(?:\b(?:price\s*u(?:nit)?|net\s+price\s*u|pricing\s+basis|"
+    r"per\s+(?:c|m|100|1,?000))\b|/\s*[cm]\b)",
+    re.IGNORECASE,
+)
+_PRICE_SUFFIX_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9.,])(?:(?:USD|EUR|GBP|CAD)\s*)?[$€£]?\s*"
+    r"(?P<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"\s*/?\s*(?P<pu>[CMcm])\b"
+)
+
+
+def has_grounded_price_unit(
+    unit_price_raw: str | None,
+    price_unit: str | None,
+    page_text: str | None,
+    *,
+    segment_text: str | None = None,
+) -> bool:
+    if not price_unit:
+        return True
+    pu = price_unit.strip().upper().lstrip("/")
+    if pu not in ("C", "M"):
+        return True
+
+    search_header_text = segment_text or page_text or ""
+    if search_header_text and _EXPLICIT_PRICE_UNIT_HEADER_RE.search(search_header_text):
+        return True
+
+    if page_text is None:
+        return bool(
+            unit_price_raw
+            and re.search(rf"(?:{pu}|/{pu})\s*$", unit_price_raw.strip(), re.IGNORECASE)
+        )
+
+    target_dec, _, _ = parse_commercial_price(unit_price_raw)
+    if target_dec is not None:
+        for m in _PRICE_SUFFIX_TOKEN_RE.finditer(page_text):
+            if m.group("pu").upper() == pu and parse_decimal(m.group("num")) == target_dec:
+                return True
+    return False
+
+
 def aggregate_status(checks: list[VerificationCheck]) -> CheckStatus:
     if any(c.status == "FAIL" for c in checks):
         return "FAIL"
