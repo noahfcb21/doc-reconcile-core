@@ -24,7 +24,10 @@ from doc_reconcile.core.verify import (
 from doc_reconcile.profiles.base import Citation, ProfileVerificationOutput
 
 QUOTE_SYSTEM_PROMPT = (
-    "Extract structured fields from this supplier price quote. Only include actual quoted line items in line_items; do not emit spreadsheet formula strings, DDE payloads, or footnotes as line items. "
+    "Extract structured fields from this supplier price quote. "
+    "Only include explicitly printed line items in line_items; NEVER invent, infer, "
+    "or add balancing, unlisted, or implied line items to explain a subtotal mismatch, "
+    "and do not emit spreadsheet formula strings, DDE payloads, or footnotes as line items. "
     "Do NOT recalculate totals or fix vendor arithmetic—copy quantities, units of measure (UOM), "
     "unit prices, extended prices, subtotal, tax, shipping, and grand total verbatim. "
     "If a quote uses electrical per-hundred/per-thousand price suffixes (e.g. Net PriceU like "
