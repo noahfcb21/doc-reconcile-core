@@ -760,3 +760,45 @@ def test_llm_client_recovers_from_corrupt_cache_file(tmp_path: Path) -> None:
     assert res.cache_hit is False
     assert res.parsed.answer == "recovered"
     assert calls == 1
+
+
+def test_llm_client_tolerates_read_only_cache_dir(tmp_path: Path) -> None:
+    import json
+
+    from pydantic import BaseModel
+
+    from doc_reconcile.adapters.llm_client import LLMClient, _compute_cache_key
+
+    class _Mini(BaseModel):
+        answer: str
+
+    calls = 0
+
+    def stub(_messages: list[dict[str, str]], _model_id: str) -> tuple[str, int, int]:
+        nonlocal calls
+        calls += 1
+        return json.dumps({"answer": "recovered_ro"}), 10, 5
+
+    cache_dir = tmp_path / "llm_cache_ro"
+    client = LLMClient(profile="local", cache_dir=cache_dir, completion_fn=stub)
+    key = _compute_cache_key(
+        "seg_ro_sha", "sys", _Mini.model_json_schema(), client.model_id, client.reasoning_effort
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    corrupt_file = cache_dir / f"{key}.json"
+    corrupt_file.write_text("{corrupt json", encoding="utf-8")
+
+    cache_dir.chmod(0o500)
+    try:
+        res = client.extract_structured(
+            segment_text="hello",
+            segment_sha256="seg_ro_sha",
+            system_prompt="sys",
+            response_model=_Mini,
+        )
+        assert res.parsed.answer == "recovered_ro"
+        assert res.cache_hit is False
+        assert calls == 1
+        assert corrupt_file.is_file()
+    finally:
+        cache_dir.chmod(0o700)

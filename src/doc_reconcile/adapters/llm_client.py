@@ -193,7 +193,10 @@ class LLMClient:
                     latency_ms=latency_ms,
                 )
             except (OSError, ValueError, KeyError, TypeError):
-                cache_file.unlink(missing_ok=True)
+                try:
+                    cache_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         guarded_system = (
             f"{system_prompt.strip()}\n\n"
@@ -285,14 +288,17 @@ class LLMClient:
 
             latency_ms = int((time.perf_counter() - t0) * 1000)
             if effective_cache:
-                _atomic_write_json(
-                    cache_file,
-                    {
-                        "model_id": self.model_id,
-                        "cache_key": cache_key,
-                        "parsed": parsed.model_dump(mode="json"),
-                    },
-                )
+                try:
+                    _atomic_write_json(
+                        cache_file,
+                        {
+                            "model_id": self.model_id,
+                            "cache_key": cache_key,
+                            "parsed": parsed.model_dump(mode="json"),
+                        },
+                    )
+                except OSError:
+                    pass
             return LLMExtractionResult[T](
                 parsed=parsed,
                 model_id=self.model_id,
