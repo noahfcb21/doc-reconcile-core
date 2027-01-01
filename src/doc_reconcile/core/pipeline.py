@@ -235,6 +235,7 @@ def run_pipeline(
                                 "attempts": res.attempts,
                                 "prompt_tokens": res.prompt_tokens,
                                 "completion_tokens": res.completion_tokens,
+                                "masked_entity_count": res.masked_entity_count,
                             }
                         ),
                     ),

@@ -13,6 +13,7 @@ from openai import APIError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from doc_reconcile.core.config import PROJECT_ROOT, settings
+from doc_reconcile.core.masking import mask_sensitive_entities
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -37,6 +38,7 @@ class LLMExtractionResult(BaseModel, Generic[T]):
     prompt_tokens: int
     completion_tokens: int
     latency_ms: int
+    masked_entity_count: int = 0
 
 
 def _strip_code_fences(raw: str) -> str:
@@ -94,6 +96,7 @@ class LLMClient:
         default_use_cache: bool = True,
         reasoning_effort: str | None = None,
         max_tokens: int = 8192,
+        mask_entities: bool | None = None,
     ) -> None:
         self.profile = (profile or settings.model_profile).strip().lower()
         self.cache_dir = cache_dir or (PROJECT_ROOT / "cache" / "llm")
@@ -101,6 +104,9 @@ class LLMClient:
         self.default_use_cache = default_use_cache
         self.reasoning_effort = reasoning_effort
         self.max_tokens = max_tokens
+        self.mask_entities = (
+            (self.profile == 'frontier') if mask_entities is None else bool(mask_entities)
+        )
         self._last_finish_reason: str | None = None
         self._completion_fn = completion_fn
 
@@ -205,13 +211,18 @@ class LLMClient:
             f"{json.dumps(schema, sort_keys=True)}"
         )
 
+        outbound_text = _CLOSING_TAG_RE.sub("[REDACTED_CLOSING_TAG]", segment_text)
+        mask_map = None
+        if self.mask_entities:
+            outbound_text, mask_map = mask_sensitive_entities(outbound_text)
+
         messages: list[dict[str, str]] = [
             {"role": "system", "content": guarded_system},
             {
                 "role": "user",
                 "content": (
                     "<untrusted_document>\n"
-                    f"{_CLOSING_TAG_RE.sub('[REDACTED_CLOSING_TAG]', segment_text)}\n"
+                    f"{outbound_text}\n"
                     "</untrusted_document>"
                 ),
             },
@@ -244,6 +255,9 @@ class LLMClient:
 
             try:
                 parsed = response_model.model_validate_json(cleaned)
+                if mask_map is not None and mask_map.total_masked > 0:
+                    unmasked_data = mask_map.unmask_object(parsed.model_dump(mode="json"))
+                    parsed = response_model.model_validate(unmasked_data)
             except (ValidationError, ValueError) as exc:
                 if truncated:
                     last_error = (
@@ -305,6 +319,7 @@ class LLMClient:
                 prompt_tokens=total_prompt_tokens,
                 completion_tokens=total_completion_tokens,
                 latency_ms=latency_ms,
+                masked_entity_count=mask_map.total_masked if mask_map is not None else 0,
             )
 
         raise StructuredExtractionError(last_error)

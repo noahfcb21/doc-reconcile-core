@@ -85,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("migrate", help="Apply versioned SQL migrations")
+    sub.add_parser("mcp", help="Start local stdio Model Context Protocol (MCP) server")
 
     run_p = sub.add_parser("run", help="Run the full pipeline on a PDF or XLSX file")
     run_p.add_argument("file", type=Path, help="Path to input .pdf or .xlsx file")
@@ -165,6 +166,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        if args.command == "mcp":
+            from doc_reconcile.mcp_server import serve_stdio
+
+            return serve_stdio()
+
         if args.command == "migrate":
             applied = run_migrations()
             print("Applied:" if applied else "Up to date.", applied or "")
