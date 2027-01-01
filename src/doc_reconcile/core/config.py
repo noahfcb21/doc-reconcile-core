@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     database_url: str
     model_profile: str = "local"
     ollama_base_url: str = "http://127.0.0.1:11434/v1"
-    local_model: str = "abliterant/qwen3.5-rana:9b"
+    local_model: str = "qwen2.5-coder:7b"
     frontier_api_key: str = ""
     frontier_model: str = ""
 

@@ -20,15 +20,15 @@ The system separates **AI extraction** from **deterministic verification**: swap
 
 Measured locally on an 8 GB VRAM GPU (RTX 4060 Laptop) + 64 GB DDR5 RAM with `--no-cache` on all live runs. The current 28-document suite enforces both exact status and **reason-level check verification** plus page-level and header-total numeric grounding:
 
-| Metric | Offline CI Replay (28-doc) | `qwen4-fable5` (`llama-swap`, 28-doc) | `Qwen4-35B-A3B-Heretic-v3` (Strata, `UD-IQ4_XS`, 28-doc) | `qwen2.5-coder:7b` (Ollama, 25-doc†) | `abliterant/qwen3.5-rana:9b` (Ollama, `reasoning_effort=none`, 25-doc†) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Exact Status & Reason Accuracy | **28 / 28 (100.00%)** | **28 / 28 (100.00%)** | **28 / 28 (100.00%)** | **24 / 25 (96.00%)†** | **25 / 25 (100.00%)†** |
-| Critical False Approvals | **0** | **0** | **0** | **0** | **0** |
-| Adversarial Cases Passed (ZIP bomb, prompt injection, Excel DDE) | **4 / 4** | **4 / 4** | **4 / 4** | **4 / 4** | **4 / 4** |
-| Schema / API Retries | **0** | **0** | **0** | **0** | **0** |
-| Latency (p50 / p95) | **37 ms / 165 ms** | **6.8 s / 12.6 s** | **5.9 s / 9.6 s** | **6.9 s / 11.9 s** | **12.0 s / 21.3 s** |
-| Tokens (Prompt / Completion) | — | 31,328 / 7,237 | 30,919 / 7,328 | 22,049 / 7,763 | 22,234 / 12,252 |
-| API Cost | **$0.00** | **$0.00** | **$0.00** | **$0.00** | **$0.00** |
+| Metric | Offline CI Replay (28-doc) | `qwen4-fable5` (`llama-swap`, 28-doc) | `qwen2.5-coder:7b` (Ollama, 25-doc†) |
+| :--- | :--- | :--- | :--- |
+| Exact Status & Reason Accuracy | **28 / 28 (100.00%)** | **28 / 28 (100.00%)** | **24 / 25 (96.00%)†** |
+| Critical False Approvals | **0** | **0** | **0** |
+| Adversarial Cases Passed (ZIP bomb, prompt injection, Excel DDE) | **4 / 4** | **4 / 4** | **4 / 4** |
+| Schema / API Retries | **0** | **0** | **0** |
+| Latency (p50 / p95) | **37 ms / 165 ms** | **6.8 s / 12.6 s** | **6.9 s / 11.9 s** |
+| Tokens (Prompt / Completion) | — | 31,328 / 7,237 | 22,049 / 7,763 |
+| API Cost | **$0.00** | **$0.00** | **$0.00** |
 
 *† Measured on the earlier 25-document baseline prior to adding the 3 real-world Step 3.3 fixtures (`coa_10_separate_units_month_exp`, `quote_10_accubid_per_c_m_clean`, `quote_11_accubid_rel_expired`) and reason-level check assertions. `qwen2.5-coder:7b`'s sole miss (`coa_03_censored_lod`) failed safe to `PROCESSED_NEEDS_REVIEW` with 0 critical false approvals.*
 
@@ -60,7 +60,7 @@ doc-reconcile compare samples/raw/quote_clean_vendor_a.pdf samples/raw/quote_mat
 
 # Run a live no-cache local benchmark against Ollama or any OpenAI-compatible server
 doc-reconcile eval --mode live --model-profile local --model qwen2.5-coder:7b --no-cache
-doc-reconcile eval --mode live --model-profile local --base-url http://127.0.0.1:8085/v1 --model Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-IQ4_XS --no-cache
+doc-reconcile eval --mode live --model-profile local --base-url http://127.0.0.1:9292/v1 --model qwen4-fable5 --no-cache
 
 # Start the FastAPI async job server & local Review Console (open http://127.0.0.1:8000)
 uvicorn doc_reconcile.api:app --host 127.0.0.1 --port 8000
