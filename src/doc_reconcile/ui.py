@@ -402,11 +402,19 @@ REVIEW_UI_HTML = """<!doctype html>
       color: var(--fail-fg);
       border-color: var(--fail-fg);
     }
+    .review-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      margin: 10px 0 4px;
+    }
     .review-input, .review-textarea {
       background: var(--bg);
-      margin-top: 8px;
+      margin-top: 0;
       font-size: 13px;
     }
+    .field-err { border-color: var(--fail-fg) !important; }
     .review-textarea { min-height: 70px; resize: vertical; }
     .review-actions {
       display: flex;
@@ -891,6 +899,7 @@ REVIEW_UI_JS = """(function () {
 
     if (job.status === "COMPLETED") {
       const form = document.createElement("form");
+      form.noValidate = true;
       let selectedDecision = blocksApprove ? "REJECTED" : "APPROVED";
 
       const decGroup = document.createElement("div");
@@ -903,13 +912,19 @@ REVIEW_UI_JS = """(function () {
         ["REJECTED", "Reject", "sel-reject", false],
       ];
 
+      const revLabel = document.createElement("label");
+      revLabel.className = "review-label";
+      revLabel.textContent = "Reviewer Name (Required)";
+
       const revInput = document.createElement("input");
       revInput.type = "text";
       revInput.className = "review-input";
-      revInput.placeholder = "Reviewer name (saved locally, e.g. Noah Rivera)";
+      revInput.placeholder = "Type your name (saved locally, e.g. Noah Rivera)";
       revInput.maxLength = 120;
-      revInput.required = true;
       if (state.lastReviewer) revInput.value = state.lastReviewer;
+
+      const notesLabel = document.createElement("label");
+      notesLabel.className = "review-label";
 
       const notesInput = document.createElement("textarea");
       notesInput.className = "review-textarea";
@@ -934,24 +949,29 @@ REVIEW_UI_JS = """(function () {
         const reviewer = revInput.value.trim();
         const notes = notesInput.value.trim();
         const needsRationale = selectedDecision === "REJECTED" || selectedDecision === "OVERRIDDEN";
-        notesInput.placeholder = needsRationale
-          ? "Rationale required for " + selectedDecision + " (minimum 10 characters)"
-          : "Optional sign-off note (e.g., verified lot label and signature)";
+        if (reviewer) revInput.classList.remove("field-err");
+        if (!needsRationale || notes.length >= 10) notesInput.classList.remove("field-err");
 
-        if (needsRationale) {
-          const ok = notes.length >= 10;
-          counter.className = ok ? "char-counter ok" : "char-counter err";
-          counter.textContent = ok
-            ? "Rationale ready (" + notes.length + " chars)"
-            : notes.length + " / 10 characters required for " + selectedDecision;
-        } else {
-          counter.className = "char-counter";
-          counter.textContent = notes.length
-            ? "Optional note (" + notes.length + " chars)"
-            : "Rationale optional for APPROVED";
+        notesLabel.textContent = needsRationale
+          ? "Review Rationale (Required for " + selectedDecision + " — min 10 chars)"
+          : "Review Notes (Optional for APPROVED)";
+        notesInput.placeholder = needsRationale
+          ? "Explain why you chose " + selectedDecision + " (minimum 10 characters)"
+          : "Optional note (e.g., verified lot label and signature)";
+
+        const missing = [];
+        if (!reviewer) missing.push("reviewer name");
+        if (needsRationale && notes.length < 10) {
+          missing.push("rationale (" + notes.length + "/10 chars)");
         }
 
-        submitBtn.disabled = !reviewer || (needsRationale && notes.length < 10);
+        if (missing.length) {
+          counter.className = "char-counter err";
+          counter.textContent = "Needed: " + missing.join(" + ");
+        } else {
+          counter.className = "char-counter ok";
+          counter.textContent = "Ready to record " + selectedDecision;
+        }
       }
 
       function syncDecisionButtons() {
@@ -959,6 +979,7 @@ REVIEW_UI_JS = """(function () {
           const b = decButtons[val];
           b.className = "dec-btn" + (selectedDecision === val ? " " + selCls : "");
         }
+        statusBox.textContent = "";
         syncFormValidation();
       }
 
@@ -979,10 +1000,14 @@ REVIEW_UI_JS = """(function () {
       }
 
       revInput.addEventListener("input", syncFormValidation);
+      revInput.addEventListener("change", syncFormValidation);
       notesInput.addEventListener("input", syncFormValidation);
+      notesInput.addEventListener("change", syncFormValidation);
 
       form.appendChild(decGroup);
+      form.appendChild(revLabel);
       form.appendChild(revInput);
+      form.appendChild(notesLabel);
       form.appendChild(notesInput);
       actions.appendChild(leftMeta);
       actions.appendChild(submitBtn);
@@ -993,7 +1018,23 @@ REVIEW_UI_JS = """(function () {
         e.preventDefault();
         const reviewer = revInput.value.trim();
         const notes = notesInput.value.trim();
-        if (!reviewer) return;
+        const needsRationale = selectedDecision === "REJECTED" || selectedDecision === "OVERRIDDEN";
+
+        if (!reviewer) {
+          revInput.classList.add("field-err");
+          revInput.focus();
+          statusBox.className = "status-msg err";
+          statusBox.textContent = "Enter your reviewer name above before signing off.";
+          return;
+        }
+        if (needsRationale && notes.length < 10) {
+          notesInput.classList.add("field-err");
+          notesInput.focus();
+          statusBox.className = "status-msg err";
+          statusBox.textContent =
+            selectedDecision + " requires at least 10 characters (" + notes.length + "/10).";
+          return;
+        }
 
         state.lastReviewer = reviewer;
         saveStoredReviewer(reviewer);
@@ -1014,7 +1055,7 @@ REVIEW_UI_JS = """(function () {
           if (!resp.ok) {
             statusBox.className = "status-msg err";
             statusBox.textContent = data.detail || "Sign-off failed (" + resp.status + ")";
-            syncFormValidation();
+            submitBtn.disabled = false;
             return;
           }
           await loadJobs();
@@ -1022,7 +1063,7 @@ REVIEW_UI_JS = """(function () {
         } catch (err) {
           statusBox.className = "status-msg err";
           statusBox.textContent = "Sign-off request failed: " + String(err);
-          syncFormValidation();
+          submitBtn.disabled = false;
         }
       });
 
