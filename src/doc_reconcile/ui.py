@@ -22,25 +22,35 @@ REVIEW_UI_HTML = """<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>doc-reconcile-core — Verification Review Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1520'/%3E%3Cpath d='M8 16.5l5.2 5.2L24 10.8' fill='none' stroke='%2338bdf8' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <style>
     :root {
-      --bg: #0f1419;
-      --panel: #161d26;
-      --panel-2: #1c2531;
-      --border: #2a3647;
-      --text: #e6edf3;
-      --muted: #93a4b8;
+      --bg: #0b1017;
+      --panel: #121923;
+      --panel-2: #182230;
+      --panel-3: #1f2b3c;
+      --border: #263447;
+      --border-hi: #3a4f6b;
+      --text: #e8eef5;
+      --muted: #8fa3bc;
       --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
       --pass-bg: #0f2e22;
       --pass-fg: #4ade80;
-      --warn-bg: #33260f;
+      --warn-bg: #33250d;
       --warn-fg: #fbbf24;
-      --fail-bg: #36141a;
+      --fail-bg: #38141b;
       --fail-fg: #f87171;
+      --crash-bg: #2e1a12;
+      --crash-fg: #fb923c;
+      --triage-bg: #2a183b;
+      --triage-fg: #c084fc;
+      --muted-bg: #1d2735;
       --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
       background: var(--bg);
@@ -50,16 +60,27 @@ REVIEW_UI_HTML = """<!doctype html>
       line-height: 1.45;
     }
     header {
-      padding: 14px 20px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      padding: 12px 20px;
       border-bottom: 1px solid var(--border);
-      background: var(--panel);
+      background: rgba(18, 25, 35, 0.96);
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
     }
-    header h1 { margin: 0; font-size: 17px; letter-spacing: 0.2px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.65);
+    }
+    header h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
     .notice {
       font-size: 12px;
       color: var(--muted);
@@ -70,31 +91,49 @@ REVIEW_UI_HTML = """<!doctype html>
     }
     main {
       display: grid;
-      grid-template-columns: 350px 1fr;
+      grid-template-columns: 380px minmax(0, 1fr);
       gap: 16px;
-      padding: 16px 20px;
-      max-width: 1560px;
+      padding: 16px 20px 28px;
+      max-width: 1640px;
       margin: 0 auto;
+      align-items: start;
     }
-    @media (max-width: 980px) {
+    @media (max-width: 1020px) {
       main { grid-template-columns: 1fr; }
     }
+    .sidebar { display: flex; flex-direction: column; gap: 12px; }
     .card {
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 10px;
       padding: 14px;
-      margin-bottom: 14px;
     }
     .card h2 {
-      margin: 0 0 10px;
-      font-size: 14px;
+      margin: 0;
+      font-size: 12px;
       text-transform: uppercase;
-      letter-spacing: 0.6px;
+      letter-spacing: 0.7px;
       color: var(--muted);
     }
+    details.drawer { padding: 0; overflow: hidden; }
+    details.drawer > summary {
+      list-style: none;
+      padding: 12px 14px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--panel-2);
+      user-select: none;
+    }
+    details.drawer > summary::-webkit-details-marker { display: none; }
+    details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
+    .drawer-body { padding: 12px 14px 14px; }
     label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
-    select, input[type="text"], input[type="file"] {
+    select, input[type="text"], input[type="search"], input[type="file"], textarea {
       width: 100%;
       background: var(--panel-2);
       color: var(--text);
@@ -102,112 +141,210 @@ REVIEW_UI_HTML = """<!doctype html>
       border-radius: 6px;
       padding: 7px 9px;
       font-size: 13px;
+      font-family: inherit;
+    }
+    select:focus, input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
     }
     .dropzone {
-      border: 1.5px dashed var(--border);
+      border: 1.5px dashed var(--border-hi);
       border-radius: 8px;
-      padding: 16px 12px;
+      padding: 14px 12px;
       text-align: center;
       background: var(--panel-2);
       cursor: pointer;
-      transition: border-color 0.15s;
+      transition: border-color 0.15s, background 0.15s;
     }
-    .dropzone.dragover { border-color: var(--accent); }
-    .dropzone small { display: block; color: var(--muted); margin-top: 4px; }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .dropzone small { display: block; color: var(--muted); margin-top: 4px; font-size: 11px; }
     .row { display: flex; gap: 8px; align-items: center; }
     .row > * { flex: 1; }
-    .row > button.compact { flex: 0 0 auto; }
+    .row > .compact { flex: 0 0 auto; }
     .check-row {
       display: flex;
       align-items: center;
       gap: 8px;
       margin: 10px 0;
-      font-size: 13px;
+      font-size: 12px;
       color: var(--text);
+      cursor: pointer;
     }
+    .check-row input { width: auto; margin: 0; }
     button, a.btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 6px;
       background: var(--accent);
-      color: #08121a;
+      color: #07131e;
       font-weight: 600;
-      border: none;
+      border: 1px solid transparent;
       border-radius: 6px;
-      padding: 8px 12px;
-      font-size: 13px;
+      padding: 7px 11px;
+      font-size: 12px;
       cursor: pointer;
       text-decoration: none;
+      white-space: nowrap;
+      transition: opacity 0.12s, border-color 0.12s, background 0.12s;
     }
-    button.secondary {
+    button.secondary, a.btn.secondary {
       background: var(--panel-2);
       color: var(--text);
       border: 1px solid var(--border);
       font-weight: 500;
     }
-    button:disabled { opacity: 0.55; cursor: not-allowed; }
-    .status-msg { margin-top: 8px; font-size: 12px; color: var(--muted); min-height: 18px; }
+    button.secondary:hover, a.btn.secondary:hover { border-color: var(--border-hi); }
+    button.danger {
+      background: var(--fail-bg);
+      color: var(--fail-fg);
+      border: 1px solid rgba(248, 113, 113, 0.35);
+    }
+    button.danger:hover { border-color: var(--fail-fg); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
+    .status-msg { margin-top: 8px; font-size: 12px; color: var(--muted); min-height: 16px; }
     .status-msg.err { color: var(--fail-fg); }
-    .job-list { display: flex; flex-direction: column; gap: 6px; max-height: 460px; overflow: auto; }
+    .status-msg.ok { color: var(--pass-fg); }
+    .queue-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+    .queue-tabs { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tab-btn {
+      background: var(--panel-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .tab-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .job-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: calc(100vh - 280px);
+      min-height: 180px;
+      overflow: auto;
+      padding-right: 2px;
+    }
     .job-item {
       text-align: left;
       width: 100%;
       background: var(--panel-2);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
+      border-radius: 8px;
+      padding: 9px 10px;
       color: var(--text);
       cursor: pointer;
       display: block;
     }
-    .job-item.active { border-color: var(--accent); }
-    .job-item-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .job-item:hover { border-color: var(--border-hi); }
+    .job-item.active {
+      border-color: var(--accent);
+      background: var(--panel-3);
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+    .job-item-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+    }
     .job-name {
       font-weight: 600;
       font-size: 13px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      min-width: 0;
     }
-    .job-meta { font-size: 11px; color: var(--muted); margin-top: 3px; font-family: var(--mono); }
+    .job-meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-top: 5px;
+    }
+    .job-meta {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .badge {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
       padding: 2px 7px;
       border-radius: 999px;
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 700;
       font-family: var(--mono);
+      letter-spacing: 0.3px;
       white-space: nowrap;
     }
     .b-pass { background: var(--pass-bg); color: var(--pass-fg); }
     .b-warn { background: var(--warn-bg); color: var(--warn-fg); }
     .b-fail { background: var(--fail-bg); color: var(--fail-fg); }
+    .b-crash {
+      background: var(--crash-bg);
+      color: var(--crash-fg);
+      border: 1px dashed rgba(251, 146, 60, 0.55);
+    }
+    .b-triage { background: var(--triage-bg); color: var(--triage-fg); }
+    .b-muted { background: var(--muted-bg); color: var(--muted); }
     .b-info { background: #17273a; color: var(--accent); }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .toolbar-title { min-width: 0; flex: 1; }
+    .toolbar-title h2 {
+      font-size: 16px;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .summary-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-      gap: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 8px;
       margin-bottom: 14px;
     }
     .stat {
       background: var(--panel-2);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: 8px;
       padding: 8px 10px;
     }
-    .stat-k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-    .stat-v { font-size: 16px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
-    .toolbar {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 12px;
+    .stat-k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .stat-v { font-size: 15px; font-weight: 700; margin-top: 3px; font-family: var(--mono); }
+    .stat-v.v-fail { color: var(--fail-fg); }
+    .stat-v.v-warn { color: var(--warn-fg); }
+    .stat-v.v-pass { color: var(--pass-fg); }
+    .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+    .filters button.active {
+      background: var(--accent);
+      color: #07131e;
+      border-color: var(--accent);
+      font-weight: 700;
     }
-    .filters { display: flex; gap: 6px; flex-wrap: wrap; }
-    .filters button.active { background: var(--accent); color: #08121a; border-color: var(--accent); }
     .seg-card {
       background: var(--panel-2);
       border: 1px solid var(--border);
@@ -215,6 +352,7 @@ REVIEW_UI_HTML = """<!doctype html>
       padding: 12px;
       margin-bottom: 12px;
     }
+    .seg-card.crash-card { border-color: rgba(251, 146, 60, 0.45); }
     .seg-head {
       display: flex;
       flex-wrap: wrap;
@@ -226,15 +364,79 @@ REVIEW_UI_HTML = """<!doctype html>
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
     th, td {
       text-align: left;
-      padding: 6px 8px;
+      padding: 7px 8px;
       border-bottom: 1px solid var(--border);
       vertical-align: top;
       word-break: break-word;
     }
-    th { color: var(--muted); font-weight: 600; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    tr.row-fail { background: rgba(248, 113, 113, 0.06); }
+    tr.row-warn { background: rgba(251, 191, 36, 0.05); }
     td.mono { font-family: var(--mono); }
-    details { margin-top: 8px; }
-    summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+    .decision-group {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .dec-btn {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 9px 10px;
+      font-weight: 600;
+      border-radius: 8px;
+    }
+    .dec-btn.sel-approve {
+      background: var(--pass-bg);
+      color: var(--pass-fg);
+      border-color: var(--pass-fg);
+    }
+    .dec-btn.sel-override {
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--warn-fg);
+    }
+    .dec-btn.sel-reject {
+      background: var(--fail-bg);
+      color: var(--fail-fg);
+      border-color: var(--fail-fg);
+    }
+    .review-input, .review-textarea {
+      background: var(--bg);
+      margin-top: 8px;
+      font-size: 13px;
+    }
+    .review-textarea { min-height: 70px; resize: vertical; }
+    .review-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .char-counter { font-size: 11px; font-family: var(--mono); color: var(--muted); }
+    .char-counter.ok { color: var(--pass-fg); }
+    .char-counter.err { color: var(--warn-fg); }
+    .review-history { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+    .review-entry {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .review-entry-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    details.json-det { margin-top: 8px; }
+    details.json-det > summary { cursor: pointer; color: var(--accent); font-size: 12px; }
     pre {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -245,88 +447,117 @@ REVIEW_UI_HTML = """<!doctype html>
       font-family: var(--mono);
       font-size: 12px;
       white-space: pre-wrap;
+      margin: 8px 0 0;
     }
-    .empty { color: var(--muted); padding: 24px 8px; text-align: center; }
+    .empty { color: var(--muted); padding: 26px 10px; text-align: center; font-size: 13px; }
+    .kbd-hint { font-size: 11px; color: var(--muted); margin-top: 8px; text-align: right; }
   </style>
 </head>
 <body>
   <header>
-    <h1>doc-reconcile-core — Verification Review Console</h1>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>doc-reconcile-core — Verification Review Console</h1>
+    </div>
     <div class="notice">
       Decision-support review only (ALCOA+-inspired) &bull; NOT FDA 21 CFR Part 11 validated GxP software
     </div>
   </header>
 
   <main>
-    <aside>
-      <section class="card">
-        <h2>Upload Document</h2>
-        <form id="uploadForm">
-          <div id="dropzone" class="dropzone">
-            <strong id="fileLabel">Drop PDF or XLSX here, or click to select</strong>
-            <small>Validated by magic bytes, ZIP-bomb bounds, and deterministic rules</small>
-            <input id="fileInput" type="file" accept=".pdf,.xlsx" hidden />
-          </div>
+    <aside class="sidebar">
+      <details id="uploadDrawer" class="card drawer">
+        <summary>
+          <span>+ Upload Document for Verification</span>
+          <span class="badge b-info">PDF / XLSX</span>
+        </summary>
+        <div class="drawer-body">
+          <form id="uploadForm">
+            <div id="dropzone" class="dropzone">
+              <strong id="fileLabel">Drop PDF or XLSX here, or click to select</strong>
+              <small>Magic-byte check, ZIP-bomb bounds, and deterministic verification</small>
+              <input id="fileInput" type="file" accept=".pdf,.xlsx" hidden />
+            </div>
 
-          <label for="profileSelect">Verification Profile</label>
-          <select id="profileSelect" name="profile"></select>
+            <label for="profileSelect">Verification Profile</label>
+            <select id="profileSelect" name="profile"></select>
 
-          <label for="endpointPreset">Local LLM Endpoint</label>
-          <select id="endpointPreset">
-            <option value="">Server Default (.env)</option>
-            <option value="http://127.0.0.1:8085/v1">Strata (http://127.0.0.1:8085/v1)</option>
-            <option value="http://127.0.0.1:11434/v1">Ollama (http://127.0.0.1:11434/v1)</option>
-          </select>
+            <label for="endpointPreset">Local LLM Endpoint</label>
+            <select id="endpointPreset">
+              <option value="">Server Default (.env)</option>
+              <option value="http://127.0.0.1:9292/v1">llama-swap (http://127.0.0.1:9292/v1)</option>
+              <option value="http://127.0.0.1:11434/v1">Ollama (http://127.0.0.1:11434/v1)</option>
+              <option value="http://127.0.0.1:8085/v1">Strata (http://127.0.0.1:8085/v1)</option>
+            </select>
+            <div id="endpointHint" class="hint"></div>
 
-          <label for="modelInput">Model ID Override (optional)</label>
-          <div class="row">
-            <input id="modelInput" type="text" placeholder="Auto / server default" />
-            <button id="detectBtn" type="button" class="secondary compact">Detect</button>
-          </div>
+            <label for="modelInput">Model ID Override (optional)</label>
+            <div class="row">
+              <input id="modelInput" type="text" placeholder="Auto / server default" />
+              <button id="detectBtn" type="button" class="secondary compact">Detect</button>
+            </div>
 
-          <label class="check-row">
-            <input id="skipLlm" type="checkbox" />
-            <span>Skip LLM (CPU extract &amp; Stage 0.5 split only)</span>
-          </label>
+            <label class="check-row">
+              <input id="skipLlm" type="checkbox" />
+              <span>Skip LLM (CPU extract &amp; Stage 0.5 split only)</span>
+            </label>
 
-          <button id="submitBtn" type="submit" style="width:100%;">Run Verification Job</button>
-          <div id="uploadMsg" class="status-msg"></div>
-        </form>
-      </section>
+            <button id="submitBtn" type="submit" style="width:100%;">Run Verification Job</button>
+            <div id="uploadMsg" class="status-msg"></div>
+          </form>
+        </div>
+      </details>
 
       <section class="card">
         <div class="row" style="margin-bottom:8px;">
-          <h2 style="margin:0;">Recent Jobs</h2>
+          <h2>Job Queue</h2>
+          <button id="dismissFailedBtn" type="button" class="danger compact" style="display:none;">Dismiss Crashed</button>
           <button id="refreshBtn" type="button" class="secondary compact">Refresh</button>
         </div>
+
+        <div class="queue-controls">
+          <input id="jobSearch" type="search" placeholder="Search filename or profile..." />
+          <div id="queueTabs" class="queue-tabs">
+            <button type="button" class="tab-btn active" data-tab="active">Active</button>
+            <button type="button" class="tab-btn" data-tab="needs_action">Needs Action</button>
+            <button type="button" class="tab-btn" data-tab="signed_off">Signed Off</button>
+            <button type="button" class="tab-btn" data-tab="failed">Crashed</button>
+            <button type="button" class="tab-btn" data-tab="archived">Archived</button>
+          </div>
+        </div>
+
         <div id="jobList" class="job-list">
           <div class="empty">Loading jobs...</div>
         </div>
+        <div class="kbd-hint">Keys: j / k to move through jobs</div>
       </section>
     </aside>
 
     <section class="card">
       <div class="toolbar">
-        <div>
-          <h2 id="detailTitle" style="margin:0;">Verification Inspector</h2>
-          <div id="detailSubtitle" class="job-meta"></div>
+        <div class="toolbar-title">
+          <h2 id="detailTitle">Verification Inspector</h2>
+          <div id="detailSubtitle" class="job-meta" style="margin-top:3px;"></div>
         </div>
-        <div class="row" style="flex:0 0 auto;">
-          <a id="downloadBtn" class="btn" style="display:none;" href="#">Download Sanitized .xlsx</a>
+        <div class="toolbar-actions">
+          <button id="copyIdBtn" type="button" class="secondary" style="display:none;">Copy ID</button>
+          <button id="jumpSignOffBtn" type="button" class="secondary" style="display:none;">Sign Off ↓</button>
+          <a id="downloadBtn" class="btn" style="display:none;" href="#">Download .xlsx</a>
+          <button id="archiveBtn" type="button" class="secondary" style="display:none;">Archive</button>
         </div>
       </div>
 
       <div id="summaryGrid" class="summary-grid" style="display:none;"></div>
 
-      <div id="filterBar" class="filters" style="display:none; margin-bottom:12px;">
-        <button type="button" class="secondary active" data-filter="ALL">All Checks</button>
+      <div id="filterBar" class="filters" style="display:none;">
+        <button type="button" class="secondary active" data-filter="ALL">All</button>
         <button type="button" class="secondary" data-filter="FAIL">FAIL</button>
         <button type="button" class="secondary" data-filter="NEEDS_REVIEW">NEEDS_REVIEW</button>
         <button type="button" class="secondary" data-filter="PASS">PASS</button>
       </div>
 
       <div id="detailBody">
-        <div class="empty">Upload a PDF/XLSX or select a recent job to inspect checks and citations.</div>
+        <div class="empty">Select a job from the queue or open Upload Document to verify a PDF/XLSX.</div>
       </div>
     </section>
   </main>
@@ -339,30 +570,79 @@ REVIEW_UI_HTML = """<!doctype html>
 REVIEW_UI_JS = """(function () {
   "use strict";
 
+  const REVIEWER_KEY = "doc_reconcile_reviewer";
+
+  function loadStoredReviewer() {
+    try {
+      return window.localStorage.getItem(REVIEWER_KEY) || "";
+    } catch (_err) {
+      return "";
+    }
+  }
+
+  function saveStoredReviewer(name) {
+    try {
+      window.localStorage.setItem(REVIEWER_KEY, name);
+    } catch (_err) {
+      // Ignore storage failures in restricted browser modes
+    }
+  }
+
   const state = {
+    jobs: [],
     selectedJobId: null,
     activeJob: null,
     filter: "ALL",
+    tab: "active",
+    search: "",
     pollTimer: null,
     selectedFile: null,
+    detailReqSeq: 0,
+    lastReviewer: loadStoredReviewer(),
   };
 
   const el = (id) => document.getElementById(id);
 
-  function badgeClass(status) {
-    const s = String(status || "").toUpperCase();
-    if (s === "PASS" || s === "PROCESSED" || s === "COMPLETED") return "badge b-pass";
-    if (s === "FAIL" || s === "PROCESSED_FAIL" || s === "FAILED" || s === "MANUAL_REVIEW") {
-      return "badge b-fail";
-    }
-    if (s === "NEEDS_REVIEW" || s === "PROCESSED_NEEDS_REVIEW") return "badge b-warn";
-    return "badge b-info";
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
   }
 
-  function makeBadge(text) {
+  function formatTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function statusPresentation(rawStatus, jobStatus) {
+    const s = String(rawStatus || jobStatus || "").toUpperCase();
+    if (s === "FAILED") return { cls: "badge b-crash", label: "RUN CRASHED" };
+    if (s === "PROCESSED_FAIL") return { cls: "badge b-fail", label: "AUDIT FAIL" };
+    if (s === "FAIL") return { cls: "badge b-fail", label: "FAIL" };
+    if (s === "REJECTED") return { cls: "badge b-fail", label: "REJECTED" };
+    if (s === "MANUAL_REVIEW") return { cls: "badge b-triage", label: "TRIAGE BLOCKED" };
+    if (s === "PROCESSED_NEEDS_REVIEW") return { cls: "badge b-warn", label: "NEEDS REVIEW" };
+    if (s === "NEEDS_REVIEW") return { cls: "badge b-warn", label: "NEEDS REVIEW" };
+    if (s === "OVERRIDDEN") return { cls: "badge b-warn", label: "OVERRIDDEN" };
+    if (s === "PROCESSED" || s === "PASS" || s === "COMPLETED" || s === "APPROVED") {
+      return { cls: "badge b-pass", label: s === "PROCESSED" ? "VERIFIED PASS" : s };
+    }
+    if (s === "ARCHIVED" || s === "PENDING" || s === "SKIPPED") {
+      return { cls: "badge b-muted", label: s };
+    }
+    return { cls: "badge b-info", label: s || "UNKNOWN" };
+  }
+
+  function makeBadge(text, jobStatus) {
+    const p = statusPresentation(text, jobStatus);
     const span = document.createElement("span");
-    span.className = badgeClass(text);
-    span.textContent = text || "UNKNOWN";
+    span.className = p.cls;
+    span.textContent = p.label;
     return span;
   }
 
@@ -372,20 +652,25 @@ REVIEW_UI_JS = """(function () {
     box.className = isErr ? "status-msg err" : "status-msg";
   }
 
-  function clearNode(node) {
-    while (node.firstChild) node.removeChild(node.firstChild);
+  async function safeJson(resp) {
+    try {
+      return await resp.json();
+    } catch (_err) {
+      return {};
+    }
   }
 
   async function loadProfiles() {
     const resp = await fetch("/profiles");
     if (!resp.ok) return;
-    const data = await resp.json();
+    const data = await safeJson(resp);
     const sel = el("profileSelect");
     clearNode(sel);
+    const profiles = Array.isArray(data.profiles) ? data.profiles : [];
     const ordered = ["quote_normalizer", "coa_spec_verifier", "generic_summary"].filter((p) =>
-      data.profiles.includes(p)
+      profiles.includes(p)
     );
-    for (const p of data.profiles) {
+    for (const p of profiles) {
       if (!ordered.includes(p)) ordered.push(p);
     }
     for (const p of ordered) {
@@ -397,6 +682,10 @@ REVIEW_UI_JS = """(function () {
     if (data.default_local_model) {
       el("modelInput").placeholder = "Default: " + data.default_local_model;
     }
+    if (data.default_base_url) {
+      el("endpointHint").textContent =
+        "Default: " + data.default_base_url + " (" + (data.default_local_model || "auto") + ")";
+    }
   }
 
   async function detectLocalModel() {
@@ -405,14 +694,14 @@ REVIEW_UI_JS = """(function () {
     setMsg("Querying local /v1/models...", false);
     try {
       const resp = await fetch("/local-models" + q);
-      const data = await resp.json();
+      const data = await safeJson(resp);
       if (!resp.ok) {
         setMsg(data.detail || "Could not query local endpoint", true);
         return;
       }
       if (data.models && data.models.length > 0) {
         el("modelInput").value = data.models[0];
-        setMsg("Detected model: " + data.models[0], false);
+        setMsg("Detected " + data.models.length + " model(s): " + data.models[0], false);
       } else {
         setMsg("Endpoint reachable, no models listed.", true);
       }
@@ -421,22 +710,61 @@ REVIEW_UI_JS = """(function () {
     }
   }
 
-  async function loadJobs() {
-    const resp = await fetch("/jobs?limit=30");
-    if (!resp.ok) return;
-    const jobs = await resp.json();
+  function buildJobsQuery() {
+    const params = new URLSearchParams();
+    params.set("limit", "60");
+    if (state.tab === "archived") {
+      params.set("archived_only", "true");
+    } else if (state.tab === "needs_action") {
+      params.set("status", "NEEDS_ACTION");
+    } else if (state.tab === "signed_off") {
+      params.set("status", "SIGNED_OFF");
+    } else if (state.tab === "failed") {
+      params.set("status", "FAILED");
+    }
+    if (state.search.trim()) {
+      params.set("q", state.search.trim());
+    }
+    return "/jobs?" + params.toString();
+  }
+
+  function syncActiveSidebarHighlight() {
+    for (const item of el("jobList").querySelectorAll(".job-item")) {
+      item.classList.toggle("active", item.getAttribute("data-job-id") === state.selectedJobId);
+    }
+  }
+
+  function renderJobList() {
     const list = el("jobList");
+    const prevScroll = list.scrollTop;
     clearNode(list);
-    if (!jobs.length) {
+
+    const crashedCount = state.jobs.filter((j) => j.status === "FAILED" && !j.archived_at).length;
+    const dismissBtn = el("dismissFailedBtn");
+    if (crashedCount > 0 && state.tab !== "archived") {
+      dismissBtn.style.display = "inline-flex";
+      dismissBtn.textContent = "Dismiss Crashed (" + crashedCount + ")";
+    } else {
+      dismissBtn.style.display = "none";
+    }
+
+    if (!state.jobs.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = "No jobs yet.";
+      empty.textContent =
+        state.tab === "archived"
+          ? "No archived jobs."
+          : state.search.trim()
+            ? "No jobs match your search."
+            : "No jobs in this view.";
       list.appendChild(empty);
       return;
     }
-    for (const job of jobs) {
+
+    for (const job of state.jobs) {
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.setAttribute("data-job-id", job.job_id);
       btn.className = "job-item" + (job.job_id === state.selectedJobId ? " active" : "");
 
       const top = document.createElement("div");
@@ -445,24 +773,76 @@ REVIEW_UI_JS = """(function () {
       name.className = "job-name";
       name.textContent = job.original_filename || job.job_id;
       top.appendChild(name);
-      top.appendChild(makeBadge(job.document_status || job.status));
+      top.appendChild(
+        makeBadge(job.status === "FAILED" ? "FAILED" : job.document_status || job.status)
+      );
       btn.appendChild(top);
+
+      const bottom = document.createElement("div");
+      bottom.className = "job-meta-row";
 
       const meta = document.createElement("div");
       meta.className = "job-meta";
-      meta.textContent =
-        job.profile +
-        " | F:" +
-        job.fail_count +
-        " R:" +
-        job.review_count +
-        " P:" +
-        job.pass_count;
-      btn.appendChild(meta);
+      if (job.status === "FAILED") {
+        meta.textContent = job.profile + " | " + (job.error_message || "Run terminated");
+      } else {
+        meta.textContent =
+          job.profile +
+          " | F:" +
+          job.fail_count +
+          " R:" +
+          job.review_count +
+          " P:" +
+          job.pass_count;
+      }
+      bottom.appendChild(meta);
 
-      btn.addEventListener("click", () => selectJob(job.job_id));
+      if (job.archived_at) {
+        bottom.appendChild(makeBadge("ARCHIVED"));
+      } else if (job.review_status) {
+        bottom.appendChild(makeBadge(job.review_status));
+      } else if (job.status === "COMPLETED") {
+        bottom.appendChild(makeBadge("PENDING"));
+      }
+
+      btn.appendChild(bottom);
+      btn.addEventListener("click", () => selectJob(job.job_id, { refreshList: false }));
       list.appendChild(btn);
     }
+
+    list.scrollTop = prevScroll;
+  }
+
+  async function loadJobs(opts) {
+    const options = opts || {};
+    const resp = await fetch(buildJobsQuery());
+    if (!resp.ok) return;
+    state.jobs = await safeJson(resp);
+    renderJobList();
+
+    if (options.autoOpenUploadIfEmpty && state.jobs.length === 0 && state.tab === "active") {
+      el("uploadDrawer").open = true;
+    }
+    if (options.autoSelectFirst && !state.selectedJobId && state.jobs.length > 0) {
+      await selectJob(state.jobs[0].job_id, { refreshList: false });
+    }
+  }
+
+  async function archiveOrRestoreJob(jobId, shouldRestore) {
+    const endpoint = shouldRestore ? "/restore" : "/archive";
+    const resp = await fetch("/jobs/" + encodeURIComponent(jobId) + endpoint, {
+      method: "POST",
+    });
+    if (!resp.ok) return;
+    await loadJobs();
+    if (!shouldRestore && state.tab !== "archived") {
+      const next = state.jobs.find((j) => j.job_id !== jobId);
+      if (next) {
+        await selectJob(next.job_id, { refreshList: false });
+        return;
+      }
+    }
+    await selectJob(jobId, { refreshList: false });
   }
 
   function sortChecks(checks) {
@@ -470,15 +850,241 @@ REVIEW_UI_JS = """(function () {
     return [...checks].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
   }
 
-  function renderJobDetail(job) {
+  function updateFilterBar(failCnt, warnCnt, passCnt) {
+    const bar = el("filterBar");
+    const total = failCnt + warnCnt + passCnt;
+    const labels = {
+      ALL: "All (" + total + ")",
+      FAIL: "FAIL (" + failCnt + ")",
+      NEEDS_REVIEW: "NEEDS REVIEW (" + warnCnt + ")",
+      PASS: "PASS (" + passCnt + ")",
+    };
+    for (const btn of bar.querySelectorAll("button[data-filter]")) {
+      const key = btn.getAttribute("data-filter") || "ALL";
+      btn.textContent = labels[key] || key;
+      btn.classList.toggle("active", key === state.filter);
+    }
+  }
+
+  function renderHumanReviewCard(job) {
+    const card = document.createElement("div");
+    card.id = "humanSignOffCard";
+    card.className = "seg-card";
+
+    const head = document.createElement("div");
+    head.className = "seg-head";
+    const title = document.createElement("strong");
+    title.textContent = "Human Sign-Off & Immutable Audit Trail";
+    head.appendChild(title);
+    head.appendChild(makeBadge(job.review_status || "PENDING"));
+    card.appendChild(head);
+
+    const blocksApprove =
+      job.document_status === "PROCESSED_FAIL" || job.document_status === "MANUAL_REVIEW";
+    const sub = document.createElement("div");
+    sub.className = "job-meta";
+    sub.style.whiteSpace = "normal";
+    sub.textContent = blocksApprove
+      ? "Plain APPROVED is blocked because deterministic verification failed or triage blocked this file. Select OVERRIDDEN or REJECTED with a 10+ character rationale."
+      : "Records an append-only human_review event in audit_events without altering deterministic machine verdicts.";
+    card.appendChild(sub);
+
+    if (job.status === "COMPLETED") {
+      const form = document.createElement("form");
+      let selectedDecision = blocksApprove ? "REJECTED" : "APPROVED";
+
+      const decGroup = document.createElement("div");
+      decGroup.className = "decision-group";
+
+      const decButtons = {};
+      const decMeta = [
+        ["APPROVED", "Approve", "sel-approve", blocksApprove],
+        ["OVERRIDDEN", "Override", "sel-override", false],
+        ["REJECTED", "Reject", "sel-reject", false],
+      ];
+
+      const revInput = document.createElement("input");
+      revInput.type = "text";
+      revInput.className = "review-input";
+      revInput.placeholder = "Reviewer name (saved locally, e.g. Noah Rivera)";
+      revInput.maxLength = 120;
+      revInput.required = true;
+      if (state.lastReviewer) revInput.value = state.lastReviewer;
+
+      const notesInput = document.createElement("textarea");
+      notesInput.className = "review-textarea";
+      notesInput.maxLength = 2000;
+
+      const actions = document.createElement("div");
+      actions.className = "review-actions";
+      const leftMeta = document.createElement("div");
+      const counter = document.createElement("div");
+      counter.className = "char-counter";
+      const statusBox = document.createElement("div");
+      statusBox.className = "status-msg";
+      statusBox.style.marginTop = "2px";
+      leftMeta.appendChild(counter);
+      leftMeta.appendChild(statusBox);
+
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.textContent = "Record Sign-Off";
+
+      function syncFormValidation() {
+        const reviewer = revInput.value.trim();
+        const notes = notesInput.value.trim();
+        const needsRationale = selectedDecision === "REJECTED" || selectedDecision === "OVERRIDDEN";
+        notesInput.placeholder = needsRationale
+          ? "Rationale required for " + selectedDecision + " (minimum 10 characters)"
+          : "Optional sign-off note (e.g., verified lot label and signature)";
+
+        if (needsRationale) {
+          const ok = notes.length >= 10;
+          counter.className = ok ? "char-counter ok" : "char-counter err";
+          counter.textContent = ok
+            ? "Rationale ready (" + notes.length + " chars)"
+            : notes.length + " / 10 characters required for " + selectedDecision;
+        } else {
+          counter.className = "char-counter";
+          counter.textContent = notes.length
+            ? "Optional note (" + notes.length + " chars)"
+            : "Rationale optional for APPROVED";
+        }
+
+        submitBtn.disabled = !reviewer || (needsRationale && notes.length < 10);
+      }
+
+      function syncDecisionButtons() {
+        for (const [val, _label, selCls] of decMeta) {
+          const b = decButtons[val];
+          b.className = "dec-btn" + (selectedDecision === val ? " " + selCls : "");
+        }
+        syncFormValidation();
+      }
+
+      for (const [val, label, _selCls, disabled] of decMeta) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "dec-btn";
+        b.textContent = disabled ? label + " (Blocked)" : label;
+        b.disabled = disabled;
+        if (!disabled) {
+          b.addEventListener("click", () => {
+            selectedDecision = val;
+            syncDecisionButtons();
+          });
+        }
+        decButtons[val] = b;
+        decGroup.appendChild(b);
+      }
+
+      revInput.addEventListener("input", syncFormValidation);
+      notesInput.addEventListener("input", syncFormValidation);
+
+      form.appendChild(decGroup);
+      form.appendChild(revInput);
+      form.appendChild(notesInput);
+      actions.appendChild(leftMeta);
+      actions.appendChild(submitBtn);
+      form.appendChild(actions);
+      syncDecisionButtons();
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const reviewer = revInput.value.trim();
+        const notes = notesInput.value.trim();
+        if (!reviewer) return;
+
+        state.lastReviewer = reviewer;
+        saveStoredReviewer(reviewer);
+        submitBtn.disabled = true;
+        statusBox.className = "status-msg";
+        statusBox.textContent = "Appending immutable audit event...";
+        try {
+          const resp = await fetch("/jobs/" + encodeURIComponent(job.job_id) + "/review", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              decision: selectedDecision,
+              reviewer,
+              notes,
+            }),
+          });
+          const data = await safeJson(resp);
+          if (!resp.ok) {
+            statusBox.className = "status-msg err";
+            statusBox.textContent = data.detail || "Sign-off failed (" + resp.status + ")";
+            syncFormValidation();
+            return;
+          }
+          await loadJobs();
+          await selectJob(job.job_id, { refreshList: false });
+        } catch (err) {
+          statusBox.className = "status-msg err";
+          statusBox.textContent = "Sign-off request failed: " + String(err);
+          syncFormValidation();
+        }
+      });
+
+      card.appendChild(form);
+    }
+
+    const history = job.review_history || [];
+    if (history.length) {
+      const histWrap = document.createElement("div");
+      histWrap.className = "review-history";
+      for (const ev of history) {
+        const item = document.createElement("div");
+        item.className = "review-entry";
+
+        const top = document.createElement("div");
+        top.className = "review-entry-top";
+        const left = document.createElement("div");
+        left.appendChild(makeBadge(ev.decision));
+        const who = document.createElement("strong");
+        who.style.marginLeft = "8px";
+        who.textContent = ev.reviewer;
+        left.appendChild(who);
+        top.appendChild(left);
+
+        const right = document.createElement("span");
+        right.className = "job-meta";
+        right.textContent =
+          "event #" +
+          ev.event_id +
+          (ev.document_status_at_review ? " | " + ev.document_status_at_review : "") +
+          " | " +
+          formatTime(ev.created_at);
+        top.appendChild(right);
+        item.appendChild(top);
+
+        if (ev.notes) {
+          const noteDiv = document.createElement("div");
+          noteDiv.textContent = ev.notes;
+          item.appendChild(noteDiv);
+        }
+        histWrap.appendChild(item);
+      }
+      card.appendChild(histWrap);
+    }
+    return card;
+  }
+
+  function renderJobDetail(job, resetFilter) {
     state.activeJob = job;
     el("detailTitle").textContent = job.original_filename || "Job " + job.job_id;
     el("detailSubtitle").textContent =
-      "job_id=" +
-      job.job_id +
-      " | profile=" +
       job.profile +
-      (job.document_id ? " | document_id=" + job.document_id : "");
+      " | updated " +
+      formatTime(job.updated_at || job.created_at) +
+      (job.document_id ? " | doc " + job.document_id.slice(0, 8) : "");
+
+    const copyBtn = el("copyIdBtn");
+    copyBtn.style.display = "inline-flex";
+    copyBtn.textContent = "Copy ID";
+
+    const jumpBtn = el("jumpSignOffBtn");
+    jumpBtn.style.display = job.status === "COMPLETED" ? "inline-flex" : "none";
 
     const dl = el("downloadBtn");
     if (job.has_report && job.report_url) {
@@ -486,6 +1092,20 @@ REVIEW_UI_JS = """(function () {
       dl.style.display = "inline-flex";
     } else {
       dl.style.display = "none";
+    }
+
+    const archBtn = el("archiveBtn");
+    if (job.status === "COMPLETED" || job.status === "FAILED") {
+      archBtn.style.display = "inline-flex";
+      if (job.archived_at) {
+        archBtn.textContent = "Restore Job";
+        archBtn.className = "secondary";
+      } else {
+        archBtn.textContent = job.status === "FAILED" ? "Dismiss Crashed" : "Archive";
+        archBtn.className = job.status === "FAILED" ? "danger" : "secondary";
+      }
+    } else {
+      archBtn.style.display = "none";
     }
 
     let passCnt = 0;
@@ -504,25 +1124,39 @@ REVIEW_UI_JS = """(function () {
       }
     }
 
+    if (resetFilter) {
+      if (failCnt > 0) state.filter = "FAIL";
+      else if (warnCnt > 0) state.filter = "NEEDS_REVIEW";
+      else state.filter = "ALL";
+    }
+
     const grid = el("summaryGrid");
     clearNode(grid);
     grid.style.display = "grid";
+    const machineLabel = statusPresentation(
+      job.status === "FAILED" ? "FAILED" : job.document_status || job.status
+    ).label;
     const stats = [
-      ["Job / Doc Status", job.document_status || job.status],
-      ["FAIL Checks", String(failCnt)],
-      ["NEEDS_REVIEW", String(warnCnt)],
-      ["PASS Checks", String(passCnt)],
-      ["Segments", String(job.segment_count || 0)],
-      ["Tokens (in/out)", pTok + " / " + cTok],
+      ["Machine Verdict", machineLabel, ""],
+      [
+        "Human Sign-Off",
+        job.status === "FAILED" ? "N/A (CRASHED)" : job.review_status || "PENDING",
+        job.review_status === "APPROVED" ? "v-pass" : job.review_status ? "v-warn" : "",
+      ],
+      ["FAIL Checks", String(failCnt), failCnt > 0 ? "v-fail" : ""],
+      ["NEEDS REVIEW", String(warnCnt), warnCnt > 0 ? "v-warn" : ""],
+      ["PASS Checks", String(passCnt), passCnt > 0 ? "v-pass" : ""],
+      ["Segments", String(job.segment_count || 0), ""],
+      ["Tokens (in/out)", pTok + " / " + cTok, ""],
     ];
-    for (const [k, v] of stats) {
+    for (const [k, v, valCls] of stats) {
       const box = document.createElement("div");
       box.className = "stat";
       const ke = document.createElement("div");
       ke.className = "stat-k";
       ke.textContent = k;
       const ve = document.createElement("div");
-      ve.className = "stat-v";
+      ve.className = "stat-v" + (valCls ? " " + valCls : "");
       ve.textContent = v;
       box.appendChild(ke);
       box.appendChild(ve);
@@ -541,13 +1175,36 @@ REVIEW_UI_JS = """(function () {
       return;
     }
 
-    if (job.error_message) {
+    if (job.status === "FAILED" || job.error_message) {
       const errBox = document.createElement("div");
-      errBox.className = "seg-card";
-      errBox.appendChild(makeBadge("FAILED"));
-      const msg = document.createElement("pre");
-      msg.textContent = job.error_message;
-      errBox.appendChild(msg);
+      errBox.className = "seg-card crash-card";
+      const head = document.createElement("div");
+      head.className = "seg-head";
+      head.appendChild(makeBadge("FAILED"));
+      if (!job.archived_at) {
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "danger";
+        dismiss.textContent = "Dismiss Crashed Job";
+        dismiss.addEventListener("click", () => archiveOrRestoreJob(job.job_id, false));
+        head.appendChild(dismiss);
+      } else {
+        head.appendChild(makeBadge("ARCHIVED"));
+      }
+      errBox.appendChild(head);
+
+      const explain = document.createElement("div");
+      explain.className = "job-meta";
+      explain.style.whiteSpace = "normal";
+      explain.textContent =
+        "This run stopped before verification completed. Human sign-off applies only to completed runs; dismiss this crashed job to clear your active queue.";
+      errBox.appendChild(explain);
+
+      if (job.error_message) {
+        const msg = document.createElement("pre");
+        msg.textContent = job.error_message;
+        errBox.appendChild(msg);
+      }
       body.appendChild(errBox);
     }
 
@@ -562,7 +1219,116 @@ REVIEW_UI_JS = """(function () {
       body.appendChild(triBox);
     }
 
-    if (!exts.length) {
+    if (exts.length) {
+      el("filterBar").style.display = "flex";
+      updateFilterBar(failCnt, warnCnt, passCnt);
+
+      for (const ext of exts) {
+        const card = document.createElement("div");
+        card.className = "seg-card";
+
+        const head = document.createElement("div");
+        head.className = "seg-head";
+        const title = document.createElement("strong");
+        title.textContent =
+          "Segment " +
+          ext.segment_index +
+          " [" +
+          ext.detected_type +
+          "]" +
+          (ext.model_id ? " — " + ext.model_id : "");
+        head.appendChild(title);
+        head.appendChild(
+          makeBadge(ext.skipped ? "SKIPPED" : ext.verification_status || (ext.error ? "FAILED" : "PASS"))
+        );
+        card.appendChild(head);
+
+        if (ext.skipped) {
+          const sk = document.createElement("div");
+          sk.className = "job-meta";
+          sk.textContent = "Skipped: " + (ext.skip_reason || "N/A");
+          card.appendChild(sk);
+        } else if (ext.error) {
+          const ep = document.createElement("pre");
+          ep.textContent = ext.error;
+          card.appendChild(ep);
+        } else {
+          const checks = sortChecks(ext.checks || []).filter(
+            (c) => state.filter === "ALL" || c.status === state.filter
+          );
+          if (checks.length) {
+            const table = document.createElement("table");
+            const thead = document.createElement("thead");
+            const hr = document.createElement("tr");
+            for (const h of ["Status", "Check", "Reason", "Expected", "Actual", "Citation"]) {
+              const th = document.createElement("th");
+              th.textContent = h;
+              hr.appendChild(th);
+            }
+            thead.appendChild(hr);
+            table.appendChild(thead);
+
+            const tbody = document.createElement("tbody");
+            for (const c of checks) {
+              const tr = document.createElement("tr");
+              if (c.status === "FAIL") tr.className = "row-fail";
+              else if (c.status === "NEEDS_REVIEW") tr.className = "row-warn";
+
+              const tdSt = document.createElement("td");
+              tdSt.appendChild(makeBadge(c.status));
+              tr.appendChild(tdSt);
+
+              const tdName = document.createElement("td");
+              tdName.className = "mono";
+              tdName.textContent = c.check_name || "";
+              tr.appendChild(tdName);
+
+              const tdReason = document.createElement("td");
+              tdReason.className = "mono";
+              tdReason.textContent = c.reason || "";
+              tr.appendChild(tdReason);
+
+              const tdExp = document.createElement("td");
+              tdExp.className = "mono";
+              tdExp.textContent = c.expected || "";
+              tr.appendChild(tdExp);
+
+              const tdAct = document.createElement("td");
+              tdAct.className = "mono";
+              tdAct.textContent = c.actual || "";
+              tr.appendChild(tdAct);
+
+              const tdCit = document.createElement("td");
+              const pg = c.citation_page != null ? "p." + c.citation_page + ": " : "";
+              tdCit.textContent = pg + (c.citation_snippet || "");
+              tr.appendChild(tdCit);
+
+              tbody.appendChild(tr);
+            }
+            table.appendChild(tbody);
+            card.appendChild(table);
+          } else {
+            const none = document.createElement("div");
+            none.className = "job-meta";
+            none.textContent = "No checks matching filter: " + state.filter;
+            card.appendChild(none);
+          }
+
+          if (ext.data) {
+            const det = document.createElement("details");
+            det.className = "json-det";
+            const sum = document.createElement("summary");
+            sum.textContent = "View Extracted JSON";
+            det.appendChild(sum);
+            const pre = document.createElement("pre");
+            pre.textContent = JSON.stringify(ext.data, null, 2);
+            det.appendChild(pre);
+            card.appendChild(det);
+          }
+        }
+        body.appendChild(card);
+      }
+    } else {
       el("filterBar").style.display = "none";
       if (!job.error_message && !job.triage_reason) {
         const empty = document.createElement("div");
@@ -570,127 +1336,53 @@ REVIEW_UI_JS = """(function () {
         empty.textContent = "No segment extractions recorded for this job.";
         body.appendChild(empty);
       }
-      return;
     }
 
-    el("filterBar").style.display = "flex";
-    for (const ext of exts) {
-      const card = document.createElement("div");
-      card.className = "seg-card";
-
-      const head = document.createElement("div");
-      head.className = "seg-head";
-      const title = document.createElement("strong");
-      title.textContent =
-        "Segment " +
-        ext.segment_index +
-        " [" +
-        ext.detected_type +
-        "]" +
-        (ext.model_id ? " — " + ext.model_id : "");
-      head.appendChild(title);
-      head.appendChild(
-        makeBadge(ext.skipped ? "SKIPPED" : ext.verification_status || (ext.error ? "FAILED" : "PASS"))
-      );
-      card.appendChild(head);
-
-      if (ext.skipped) {
-        const sk = document.createElement("div");
-        sk.className = "job-meta";
-        sk.textContent = "Skipped: " + (ext.skip_reason || "N/A");
-        card.appendChild(sk);
-      } else if (ext.error) {
-        const ep = document.createElement("pre");
-        ep.textContent = ext.error;
-        card.appendChild(ep);
-      } else {
-        const checks = sortChecks(ext.checks || []).filter(
-          (c) => state.filter === "ALL" || c.status === state.filter
-        );
-        if (checks.length) {
-          const table = document.createElement("table");
-          const thead = document.createElement("thead");
-          const hr = document.createElement("tr");
-          for (const h of ["Status", "Check", "Reason", "Expected", "Actual", "Citation"]) {
-            const th = document.createElement("th");
-            th.textContent = h;
-            hr.appendChild(th);
-          }
-          thead.appendChild(hr);
-          table.appendChild(thead);
-
-          const tbody = document.createElement("tbody");
-          for (const c of checks) {
-            const tr = document.createElement("tr");
-
-            const tdSt = document.createElement("td");
-            tdSt.appendChild(makeBadge(c.status));
-            tr.appendChild(tdSt);
-
-            const tdName = document.createElement("td");
-            tdName.className = "mono";
-            tdName.textContent = c.check_name || "";
-            tr.appendChild(tdName);
-
-            const tdReason = document.createElement("td");
-            tdReason.className = "mono";
-            tdReason.textContent = c.reason || "";
-            tr.appendChild(tdReason);
-
-            const tdExp = document.createElement("td");
-            tdExp.className = "mono";
-            tdExp.textContent = c.expected || "";
-            tr.appendChild(tdExp);
-
-            const tdAct = document.createElement("td");
-            tdAct.className = "mono";
-            tdAct.textContent = c.actual || "";
-            tr.appendChild(tdAct);
-
-            const tdCit = document.createElement("td");
-            const pg = c.citation_page != null ? "p." + c.citation_page + ": " : "";
-            tdCit.textContent = pg + (c.citation_snippet || "");
-            tr.appendChild(tdCit);
-
-            tbody.appendChild(tr);
-          }
-          table.appendChild(tbody);
-          card.appendChild(table);
-        } else {
-          const none = document.createElement("div");
-          none.className = "job-meta";
-          none.textContent = "No checks matching filter: " + state.filter;
-          card.appendChild(none);
-        }
-
-        if (ext.data) {
-          const det = document.createElement("details");
-          const sum = document.createElement("summary");
-          sum.textContent = "View Extracted JSON";
-          det.appendChild(sum);
-          const pre = document.createElement("pre");
-          pre.textContent = JSON.stringify(ext.data, null, 2);
-          det.appendChild(pre);
-          card.appendChild(det);
-        }
-      }
-      body.appendChild(card);
+    if (job.status === "COMPLETED" || (job.review_history && job.review_history.length)) {
+      body.appendChild(renderHumanReviewCard(job));
     }
   }
 
-  async function selectJob(jobId) {
+  async function selectJob(jobId, opts) {
+    const options = opts || {};
+    const changedJob = state.selectedJobId !== jobId;
     state.selectedJobId = jobId;
     if (state.pollTimer) {
       clearTimeout(state.pollTimer);
       state.pollTimer = null;
     }
-    await loadJobs();
+    syncActiveSidebarHighlight();
+
+    const seq = ++state.detailReqSeq;
     const resp = await fetch("/jobs/" + encodeURIComponent(jobId));
-    if (!resp.ok) return;
-    const job = await resp.json();
-    renderJobDetail(job);
+    if (!resp.ok || seq !== state.detailReqSeq) return;
+    const job = await safeJson(resp);
+    if (seq !== state.detailReqSeq) return;
+
+    const wasRunning =
+      state.activeJob &&
+      state.activeJob.job_id === jobId &&
+      (state.activeJob.status === "QUEUED" || state.activeJob.status === "RUNNING");
+
+    renderJobDetail(job, changedJob);
+
+    if (options.refreshList || (wasRunning && job.status !== "QUEUED" && job.status !== "RUNNING")) {
+      await loadJobs();
+    }
+
     if (job.status === "QUEUED" || job.status === "RUNNING") {
-      state.pollTimer = setTimeout(() => selectJob(jobId), 1200);
+      state.pollTimer = setTimeout(() => selectJob(jobId, { refreshList: false }), 1200);
+    }
+  }
+
+  function stepSelection(delta) {
+    if (!state.jobs.length) return;
+    const idx = state.jobs.findIndex((j) => j.job_id === state.selectedJobId);
+    const nextIdx =
+      idx < 0 ? 0 : Math.max(0, Math.min(state.jobs.length - 1, idx + delta));
+    const target = state.jobs[nextIdx];
+    if (target && target.job_id !== state.selectedJobId) {
+      selectJob(target.job_id, { refreshList: false });
     }
   }
 
@@ -729,15 +1421,74 @@ REVIEW_UI_JS = """(function () {
         setMsg("", false);
       }
     });
-    el("refreshBtn").addEventListener("click", loadJobs);
+    el("refreshBtn").addEventListener("click", () => loadJobs());
+
+    el("dismissFailedBtn").addEventListener("click", async () => {
+      const btn = el("dismissFailedBtn");
+      btn.disabled = true;
+      try {
+        const resp = await fetch("/jobs/archive-failed", { method: "POST" });
+        if (resp.ok) {
+          await loadJobs({ autoSelectFirst: true });
+          if (state.activeJob && state.activeJob.status === "FAILED") {
+            const next = state.jobs[0];
+            if (next) await selectJob(next.job_id, { refreshList: false });
+          }
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    let searchTimer = null;
+    el("jobSearch").addEventListener("input", (e) => {
+      state.search = e.target.value || "";
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => loadJobs(), 180);
+    });
+
+    for (const tabBtn of el("queueTabs").querySelectorAll("button[data-tab]")) {
+      tabBtn.addEventListener("click", async () => {
+        state.tab = tabBtn.getAttribute("data-tab") || "active";
+        for (const b of el("queueTabs").querySelectorAll("button[data-tab]")) {
+          b.classList.toggle("active", b === tabBtn);
+        }
+        await loadJobs();
+      });
+    }
+
+    el("copyIdBtn").addEventListener("click", async () => {
+      if (!state.activeJob) return;
+      try {
+        await navigator.clipboard.writeText(state.activeJob.job_id);
+        el("copyIdBtn").textContent = "Copied!";
+        setTimeout(() => {
+          if (el("copyIdBtn")) el("copyIdBtn").textContent = "Copy ID";
+        }, 1200);
+      } catch (_err) {
+        // Clipboard unavailable in non-secure contexts
+      }
+    });
+
+    el("jumpSignOffBtn").addEventListener("click", () => {
+      const card = el("humanSignOffCard");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    el("archiveBtn").addEventListener("click", async () => {
+      if (!state.activeJob) return;
+      el("archiveBtn").disabled = true;
+      try {
+        await archiveOrRestoreJob(state.activeJob.job_id, Boolean(state.activeJob.archived_at));
+      } finally {
+        el("archiveBtn").disabled = false;
+      }
+    });
 
     for (const btn of el("filterBar").querySelectorAll("button[data-filter]")) {
       btn.addEventListener("click", () => {
         state.filter = btn.getAttribute("data-filter") || "ALL";
-        for (const b of el("filterBar").querySelectorAll("button[data-filter]")) {
-          b.classList.toggle("active", b === btn);
-        }
-        if (state.activeJob) renderJobDetail(state.activeJob);
+        if (state.activeJob) renderJobDetail(state.activeJob, false);
       });
     }
 
@@ -760,23 +1511,40 @@ REVIEW_UI_JS = """(function () {
       setMsg("Uploading and queueing job...", false);
       try {
         const resp = await fetch("/jobs", { method: "POST", body: fd });
-        const data = await resp.json();
+        const data = await safeJson(resp);
         if (!resp.ok) {
           setMsg(data.detail || "Upload failed", true);
           return;
         }
         setMsg("Queued job " + data.job_id, false);
-        await selectJob(data.job_id);
+        state.tab = "active";
+        for (const b of el("queueTabs").querySelectorAll("button[data-tab]")) {
+          b.classList.toggle("active", b.getAttribute("data-tab") === "active");
+        }
+        await loadJobs();
+        await selectJob(data.job_id, { refreshList: false });
       } catch (err) {
         setMsg("Request failed: " + String(err), true);
       } finally {
         el("submitBtn").disabled = false;
       }
     });
+
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName ? e.target.tagName : "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        stepSelection(1);
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        stepSelection(-1);
+      }
+    });
   }
 
   wireEvents();
   loadProfiles();
-  loadJobs();
+  loadJobs({ autoSelectFirst: true, autoOpenUploadIfEmpty: true });
 })();
 """

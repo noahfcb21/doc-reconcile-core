@@ -15,6 +15,7 @@ The system separates **AI extraction** from **deterministic verification**: swap
 5. **Pluggable Verification Profiles (`profiles/`)** —
    - **`coa_spec_verifier` (Biotech / Lab QC):** Checks numeric ranges, tolerances, `< LOD` censored assays, scientific unit conversions (`mEU/mL`, `ug/mL`, `mM`), dedicated `Units` columns, `YYYY-MM` expiration and release-date chronology, QA sign-off, raw-text OOS omission detection, and verbatim + page-level numeric citation grounding.
    - **`quote_normalizer` (B2B / Procurement):** Recomputes `Decimal` line math (including electrical Accubid `/C`, `/M`, `/E` pricing basis), resolves relative expiration terms (`30 days from proposal date`), enforces page-level and header-total numeric grounding, flags hidden surcharges/exclusions/`FOB: Origin`/bid caveats, aligns fuzzy line descriptions across PDF and `.xlsx` quotes, and exports yellow-flagged, formula-sanitized `.xlsx` comparison workbooks.
+6. **Auditable Human Sign-Off & Review Console (`api.py`, `ui.py`)** — Serves a CSP-hardened (`script-src 'self'`, DOM `textContent`-only) local review UI with queue search/filters, SQL-side check aggregation, soft-archiving (`POST /jobs/{job_id}/archive`, `/restore`, `/jobs/archive-failed`), and `POST /jobs/{job_id}/review` (`APPROVED`, `OVERRIDDEN`, `REJECTED`). Plain approvals are blocked on `PROCESSED_FAIL` and `MANUAL_REVIEW` jobs, overrides and rejections require a 10+ character rationale, and every review or lifecycle action appends immutably to `audit_events` without altering deterministic machine verdicts.
 
 ## Benchmark Scorecard (28-Document Golden Eval Suite)
 
@@ -72,6 +73,7 @@ uvicorn doc_reconcile.api:app --host 127.0.0.1 --port 8000
 - **OCR Ceiling:** Rotated or low-DPI scans (<150 DPI) degrade Tesseract accuracy; pages below 70% mean word confidence automatically route to `NEEDS_REVIEW` instead of silent pass.
 - **Offline vs. Live Eval Parity:** CI runs deterministic replay fixtures ($0, no GPU) to guard all core logic, parsers, and verification rules. Live local/frontier LLM accuracy should be benchmarked periodically with `doc-reconcile eval --mode live --model-profile local --no-cache`.
 - **Database Role Hardening:** Run `scripts/harden_app_role.sql` after migrations and point runtime deployments at the least-privilege `reconcile_app` role (which cannot `UPDATE`, `DELETE`, or `DISABLE TRIGGER` on `audit_events`).
+- **Local Review Identity:** `POST /jobs/{job_id}/review` records a typed reviewer name for local operational traceability. It does not provide authenticated user login or FDA 21 CFR Part 11 electronic signatures.
 
 ## License
 
