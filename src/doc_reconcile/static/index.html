@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>doc-reconcile-core — Verification Review Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1520'/%3E%3Cpath d='M8 16.5l5.2 5.2L24 10.8' fill='none' stroke='%2338bdf8' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>doc-reconcile-core — Verification Review Console</h1>
+    </div>
+    <div class="notice">
+      Decision-support review only (ALCOA+-inspired) &bull; NOT FDA 21 CFR Part 11 validated GxP software
+    </div>
+  </header>
+
+  <main>
+    <aside class="sidebar">
+      <details id="uploadDrawer" class="card drawer">
+        <summary>
+          <span>+ Upload Document for Verification</span>
+          <span class="badge b-info">PDF / XLSX</span>
+        </summary>
+        <div class="drawer-body">
+          <form id="uploadForm">
+            <div id="dropzone" class="dropzone">
+              <strong id="fileLabel">Drop PDF or XLSX here, or click to select</strong>
+              <small>Magic-byte check, ZIP-bomb bounds, and deterministic verification</small>
+              <input id="fileInput" type="file" accept=".pdf,.xlsx" hidden />
+            </div>
+
+            <label for="profileSelect">Verification Profile</label>
+            <select id="profileSelect" name="profile"></select>
+
+            <label for="endpointPreset">Local LLM Endpoint</label>
+            <select id="endpointPreset">
+              <option value="">Server Default (.env)</option>
+              <option value="http://127.0.0.1:9292/v1">llama-swap (http://127.0.0.1:9292/v1)</option>
+              <option value="http://127.0.0.1:11434/v1">Ollama (http://127.0.0.1:11434/v1)</option>
+              <option value="http://127.0.0.1:8085/v1">Strata (http://127.0.0.1:8085/v1)</option>
+            </select>
+            <div id="endpointHint" class="hint"></div>
+
+            <label for="modelInput">Model ID Override (optional)</label>
+            <div class="row">
+              <input id="modelInput" type="text" placeholder="Auto / server default" />
+              <button id="detectBtn" type="button" class="secondary compact">Detect</button>
+            </div>
+
+            <label class="check-row">
+              <input id="skipLlm" type="checkbox" />
+              <span>Skip LLM (CPU extract &amp; Stage 0.5 split only)</span>
+            </label>
+
+            <button id="submitBtn" type="submit" style="width:100%;">Run Verification Job</button>
+            <div id="uploadMsg" class="status-msg"></div>
+          </form>
+        </div>
+      </details>
+
+      <section class="card">
+        <div class="row" style="margin-bottom:8px;">
+          <h2>Job Queue</h2>
+          <button id="dismissFailedBtn" type="button" class="danger compact" style="display:none;">Dismiss Crashed</button>
+          <button id="refreshBtn" type="button" class="secondary compact">Refresh</button>
+        </div>
+
+        <div class="queue-controls">
+          <input id="jobSearch" type="search" placeholder="Search filename or profile..." />
+          <div id="queueTabs" class="queue-tabs">
+            <button type="button" class="tab-btn active" data-tab="active">Active</button>
+            <button type="button" class="tab-btn" data-tab="needs_action">Needs Action</button>
+            <button type="button" class="tab-btn" data-tab="signed_off">Signed Off</button>
+            <button type="button" class="tab-btn" data-tab="failed">Crashed</button>
+            <button type="button" class="tab-btn" data-tab="archived">Archived</button>
+          </div>
+        </div>
+
+        <div id="compareBar" class="cmp-bar" style="display:none;">
+          <span id="compareCount" class="job-meta">0 selected</span>
+          <div class="cmp-bar-actions">
+            <button id="compareRunBtn" type="button">Compare</button>
+            <button id="compareClearBtn" type="button" class="secondary">Clear</button>
+          </div>
+        </div>
+        <div id="compareMsg" class="status-msg" style="margin-top:0; margin-bottom:6px; display:none;"></div>
+
+        <div id="jobList" class="job-list">
+          <div class="empty">Loading jobs...</div>
+        </div>
+        <div class="kbd-hint">Keys: j / k to move through jobs</div>
+      </section>
+    </aside>
+
+    <section class="card">
+      <div class="toolbar">
+        <div class="toolbar-title">
+          <h2 id="detailTitle">Verification Inspector</h2>
+          <div id="detailSubtitle" class="job-meta" style="margin-top:3px;"></div>
+        </div>
+        <div class="toolbar-actions">
+          <button id="backToJobBtn" type="button" class="secondary" style="display:none;">&larr; Back to Job</button>
+          <button id="previewBtn" type="button" class="secondary" style="display:none;">Preview PDF</button>
+          <button id="copyIdBtn" type="button" class="secondary" style="display:none;">Copy ID</button>
+          <button id="jumpSignOffBtn" type="button" class="secondary" style="display:none;">Sign Off &darr;</button>
+          <a id="downloadBtn" class="btn" style="display:none;" href="#">Download .xlsx</a>
+          <button id="archiveBtn" type="button" class="secondary" style="display:none;">Archive</button>
+        </div>
+      </div>
+
+      <div id="summaryGrid" class="summary-grid" style="display:none;"></div>
+
+      <div id="pdfPreviewPanel" class="seg-card preview-panel" style="display:none;">
+        <div class="seg-head">
+          <div class="preview-title-wrap">
+            <strong id="pdfPageTitle">PDF Evidence Preview</strong>
+            <span id="pdfMatchBadge" class="badge b-muted">PAGE VIEW</span>
+          </div>
+          <div class="toolbar-actions">
+            <button id="pdfPrevBtn" type="button" class="secondary">&larr; Prev</button>
+            <span id="pdfPageIndicator" class="job-meta">Page 1 / 1</span>
+            <button id="pdfNextBtn" type="button" class="secondary">Next &rarr;</button>
+            <button id="pdfZoomBtn" type="button" class="secondary">Zoom 150%</button>
+            <button id="pdfCloseBtn" type="button" class="secondary">Close</button>
+          </div>
+        </div>
+        <div id="pdfCaption" class="job-meta preview-caption"></div>
+        <div id="pdfViewport" class="pdf-viewport">
+          <div id="pdfStage" class="pdf-stage">
+            <img id="pdfImage" alt="Rendered PDF page preview" />
+            <div id="pdfOverlay" class="pdf-overlay"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="filterBar" class="filters" style="display:none;">
+        <button type="button" class="secondary active" data-filter="ALL">All</button>
+        <button type="button" class="secondary" data-filter="FAIL">FAIL</button>
+        <button type="button" class="secondary" data-filter="NEEDS_REVIEW">NEEDS_REVIEW</button>
+        <button type="button" class="secondary" data-filter="PASS">PASS</button>
+      </div>
+
+      <div id="detailBody">
+        <div class="empty">Select a job from the queue or open Upload Document to verify a PDF/XLSX.</div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>

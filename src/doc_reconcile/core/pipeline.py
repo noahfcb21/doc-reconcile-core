@@ -9,6 +9,7 @@ from doc_reconcile.adapters.llm_client import LLMClient, StructuredExtractionErr
 from doc_reconcile.core.db import get_connection
 from doc_reconcile.core.extract import extract_document
 from doc_reconcile.core.ingest import ingest_document
+from doc_reconcile.core.preview import store_pdf_blob
 from doc_reconcile.core.reporting import ReportSheet, write_verification_workbook
 from doc_reconcile.core.splitter import split_extracted_document
 from doc_reconcile.core.triage import triage_document
@@ -73,6 +74,7 @@ def run_pipeline(
             triage_reason=tri.reason,
         )
 
+    store_pdf_blob(file_path, ing.file_sha256)
     extracted = extract_document(file_path)
     segments = split_extracted_document(extracted, document_id=ing.document_id, actor=actor)
 

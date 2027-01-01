@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doc-reconcile-core"
-version = "0.4.0"
+version = "0.5.0"
 description = "Deterministic-first, ALCOA+-inspired document reconciliation engine"
 readme = "README.md"
 license = { text = "AGPL-3.0-only" }
@@ -40,3 +40,6 @@ doc-reconcile = "doc_reconcile.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+doc_reconcile = ["static/*.html", "static/*.css", "static/*.js"]

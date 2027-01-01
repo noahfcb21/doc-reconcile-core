@@ -21,6 +21,7 @@ from fastapi import (
     Query,
     UploadFile,
 )
+from fastapi import Path as ApiPath
 from fastapi.responses import HTMLResponse, Response
 from psycopg import sql
 from psycopg.types.json import Jsonb
@@ -31,6 +32,12 @@ from doc_reconcile.adapters.llm_client import LLMClient
 from doc_reconcile.core.config import PROJECT_ROOT, settings
 from doc_reconcile.core.db import close_pools, get_connection, run_migrations
 from doc_reconcile.core.pipeline import SegmentExtractionRecord, run_pipeline
+from doc_reconcile.core.preview import (
+    PageLocateResult,
+    locate_snippet_boxes,
+    render_pdf_page_png,
+    resolve_pdf_blob,
+)
 from doc_reconcile.core.reporting import render_workbook_with_review
 from doc_reconcile.core.triage import DEFAULT_MAX_BYTES
 from doc_reconcile.profiles.base import ProfileVerificationOutput
@@ -40,7 +47,7 @@ from doc_reconcile.profiles.quote_normalizer import (
     compare_quotes,
 )
 from doc_reconcile.profiles.registry import get_profile, list_profiles
-from doc_reconcile.ui import REVIEW_UI_HTML, REVIEW_UI_JS, UI_CSP_HEADER
+from doc_reconcile.ui import REVIEW_UI_CSS, REVIEW_UI_HTML, REVIEW_UI_JS, UI_CSP_HEADER
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +217,8 @@ class JobStatusResponse(BaseModel):
     extraction_count: int = 0
     has_report: bool = False
     report_url: str | None = None
+    has_preview: bool = False
+    page_count: int | None = None
     error_message: str | None = None
     review_status: str | None = None
     reviewed_by: str | None = None
@@ -374,6 +383,15 @@ def review_ui() -> HTMLResponse:
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
         },
+    )
+
+
+@app.get("/ui/styles.css")
+def review_ui_css() -> Response:
+    return Response(
+        content=REVIEW_UI_CSS,
+        media_type="text/css; charset=utf-8",
+        headers={"X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -666,7 +684,7 @@ def get_job(job_id: UUID) -> JobStatusResponse:
                    j.document_id, d.status, j.error_message,
                    j.result_json, j.report_path, j.created_at, j.updated_at,
                    j.review_status, j.reviewed_by, j.reviewed_at, j.review_notes,
-                   j.archived_at
+                   j.archived_at, d.file_sha256, d.page_count
             FROM jobs j
             LEFT JOIN documents d ON d.id = j.document_id
             WHERE j.id = %s;
@@ -756,6 +774,8 @@ def get_job(job_id: UUID) -> JobStatusResponse:
         extraction_count=ext_count,
         has_report=verified_report is not None,
         report_url=f"/jobs/{row[0]}/report" if verified_report is not None else None,
+        has_preview=resolve_pdf_blob(row[16]) is not None,
+        page_count=int(row[17]) if row[17] is not None else None,
         error_message=row[6],
         review_status=row[11],
         reviewed_by=row[12],
@@ -1259,3 +1279,64 @@ def download_comparison_report(comparison_id: UUID) -> Response:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+def _resolve_job_pdf_blob(job_id: UUID) -> Path:
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT j.id, d.file_sha256
+            FROM jobs j
+            LEFT JOIN documents d ON d.id = j.document_id
+            WHERE j.id = %s;
+            """,
+            (job_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    blob = resolve_pdf_blob(row[1])
+    if blob is None:
+        raise HTTPException(
+            status_code=404,
+            detail="PDF preview is unavailable for this job (not a PDF or ingested before blob storage)",
+        )
+    return blob
+
+
+@app.get("/jobs/{job_id}/pages/{page_number}")
+def get_job_page_image(
+    job_id: UUID,
+    page_number: Annotated[int, ApiPath(ge=1, le=500)],
+) -> Response:
+    blob = _resolve_job_pdf_blob(job_id)
+    try:
+        png_bytes, _page_count = render_pdf_page_png(blob, page_number)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=300",
+        },
+    )
+
+
+@app.get("/jobs/{job_id}/pages/{page_number}/locate", response_model=PageLocateResult)
+def locate_job_page_citation(
+    job_id: UUID,
+    page_number: Annotated[int, ApiPath(ge=1, le=500)],
+    snippet: Annotated[str, Query(max_length=500)] = "",
+    actual: Annotated[str | None, Query(max_length=200)] = None,
+) -> PageLocateResult:
+    blob = _resolve_job_pdf_blob(job_id)
+    try:
+        return locate_snippet_boxes(
+            blob,
+            page_number,
+            snippet=snippet,
+            actual=actual,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
