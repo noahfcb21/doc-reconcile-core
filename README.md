@@ -72,3 +72,7 @@ uvicorn doc_reconcile.api:app --host 127.0.0.1 --port 8000
 - **OCR Ceiling:** Rotated or low-DPI scans (<150 DPI) degrade Tesseract accuracy; pages below 70% mean word confidence automatically route to `NEEDS_REVIEW` instead of silent pass.
 - **Offline vs. Live Eval Parity:** CI runs deterministic replay fixtures ($0, no GPU) to guard all core logic, parsers, and verification rules. Live local/frontier LLM accuracy should be benchmarked periodically with `doc-reconcile eval --mode live --model-profile local --no-cache`.
 - **Database Role Hardening:** Run `scripts/harden_app_role.sql` after migrations and point runtime deployments at the least-privilege `reconcile_app` role (which cannot `UPDATE`, `DELETE`, or `DISABLE TRIGGER` on `audit_events`).
+
+## License
+
+Licensed under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`). See [LICENSE](LICENSE) for full terms. Contact the repository owner for commercial licensing inquiries.
