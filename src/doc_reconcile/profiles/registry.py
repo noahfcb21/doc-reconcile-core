@@ -10,6 +10,7 @@ from doc_reconcile.profiles.base import (
 )
 from doc_reconcile.profiles.coa_spec_verifier import CoASpecVerifierProfile
 from doc_reconcile.profiles.quote_normalizer import QuoteNormalizerProfile
+from doc_reconcile.profiles.submittal_spec_verifier import SubmittalSpecVerifierProfile
 
 GENERIC_SUMMARY_PROMPT = (
     "Extract structured metadata from the provided document segment. "
@@ -52,6 +53,7 @@ _PROFILES: dict[str, DocumentProfile] = {
     GenericSummaryProfile.name: GenericSummaryProfile(),
     CoASpecVerifierProfile.name: CoASpecVerifierProfile(),
     QuoteNormalizerProfile.name: QuoteNormalizerProfile(),
+    SubmittalSpecVerifierProfile.name: SubmittalSpecVerifierProfile(),
 }
 
 

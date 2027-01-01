@@ -36,6 +36,11 @@
             <label for="profileSelect">Verification Profile</label>
             <select id="profileSelect" name="profile"></select>
 
+            <div id="scheduleWrap" style="display:none;">
+              <label for="scheduleInput">Project Spec / Finish Schedule (optional: .json, .csv, .xlsx)</label>
+              <input id="scheduleInput" type="file" accept=".json,.csv,.xlsx" />
+            </div>
+
             <label for="endpointPreset">Local LLM Endpoint</label>
             <select id="endpointPreset">
               <option value="">Server Default (.env)</option>

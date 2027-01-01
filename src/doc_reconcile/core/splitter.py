@@ -29,6 +29,10 @@ _ANCHOR_PATTERNS = [
         r"\b(?:lot\s*(?:no|num|number|#)|batch\s*(?:no|#))\s*[:#-]?\s*([A-Z0-9][A-Z0-9._-]{1,30})",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"\b(?:submittal\s*(?:no|num|number|id|#)|transmittal\s*(?:no|#))\s*[:#-]?\s*([A-Z0-9][A-Z0-9._-]{1,30})",
+        re.IGNORECASE,
+    ),
 ]
 
 _TYPE_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -57,6 +61,17 @@ _TYPE_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"\b(?:vendor\s+quote|quotation|quote\s*(?:no|num|number|ref|#)|"
             r"quote\s+[0-9][A-Z0-9-]{2,}|rental\s+quote|price\s+quote|sales\s+quote|"
             r"change\s+proposal|proposal\s*/\s*contract|proposal\s*(?:no|num|number|#))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "SUBMITTAL",
+        re.compile(
+            r"\b(?:submittal\s*(?:no|num|number|package|sheet|log|cover|#)|"
+            r"material\s+submittal|product\s+submittal|shop\s+drawing(?:s)?|"
+            r"product\s+data\s+sheet|technical\s+data\s+sheet|cut\s+sheet|"
+            r"spec(?:ification)?\s+section\s+\d{2}[\s.\-]?\d{2}|"
+            r"csi\s+(?:section|division)\s+\d{2})\b",
             re.IGNORECASE,
         ),
     ),

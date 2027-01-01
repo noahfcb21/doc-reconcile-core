@@ -208,7 +208,12 @@
     const sel = el("profileSelect");
     clearNode(sel);
     const profiles = Array.isArray(data.profiles) ? data.profiles : [];
-    const ordered = ["quote_normalizer", "coa_spec_verifier", "generic_summary"].filter((p) =>
+    const ordered = [
+      "quote_normalizer",
+      "submittal_spec_verifier",
+      "coa_spec_verifier",
+      "generic_summary",
+    ].filter((p) =>
       profiles.includes(p)
     );
     for (const p of profiles) {
@@ -226,6 +231,17 @@
     if (data.default_base_url) {
       el("endpointHint").textContent =
         "Default: " + data.default_base_url + " (" + (data.default_local_model || "auto") + ")";
+    }
+    syncScheduleVisibility();
+  }
+
+  function syncScheduleVisibility() {
+    const wrap = el("scheduleWrap");
+    if (!wrap) return;
+    const isSubmittal = el("profileSelect").value === "submittal_spec_verifier";
+    wrap.style.display = isSubmittal ? "block" : "none";
+    if (!isSubmittal) {
+      el("scheduleInput").value = "";
     }
   }
 
@@ -1448,6 +1464,7 @@
       }
     });
 
+    el("profileSelect").addEventListener("change", syncScheduleVisibility);
     el("detectBtn").addEventListener("click", detectLocalModel);
     el("endpointPreset").addEventListener("change", () => {
       if (el("endpointPreset").value) {
@@ -1604,6 +1621,14 @@
       const model = el("modelInput").value.trim();
       if (baseUrl) fd.append("base_url", baseUrl);
       if (model) fd.append("model", model);
+      const schedInput = el("scheduleInput");
+      if (
+        el("profileSelect").value === "submittal_spec_verifier" &&
+        schedInput.files &&
+        schedInput.files[0]
+      ) {
+        fd.append("spec_schedule", schedInput.files[0]);
+      }
 
       el("submitBtn").disabled = true;
       setMsg("Uploading and queueing job...", false);

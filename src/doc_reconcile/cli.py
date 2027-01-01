@@ -96,6 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     run_p.add_argument("--skip-llm", action="store_true", help="Run CPU extraction/split only")
     run_p.add_argument("--report", type=Path, default=None, help="Optional .xlsx report path")
+    run_p.add_argument(
+        "--spec-schedule",
+        type=Path,
+        default=None,
+        help="Optional external Project Spec / Finish Schedule (.json, .csv, .xlsx)",
+    )
     _add_llm_override_args(run_p)
 
     cmp_p = sub.add_parser(

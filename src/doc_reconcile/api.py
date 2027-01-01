@@ -39,6 +39,11 @@ from doc_reconcile.core.preview import (
     resolve_pdf_blob,
 )
 from doc_reconcile.core.reporting import render_workbook_with_review
+from doc_reconcile.core.spec_schedule import (
+    MAX_SCHEDULE_BYTES,
+    SUPPORTED_SCHEDULE_EXTS,
+    load_spec_schedule,
+)
 from doc_reconcile.core.triage import DEFAULT_MAX_BYTES
 from doc_reconcile.profiles.base import ProfileVerificationOutput
 from doc_reconcile.profiles.quote_normalizer import (
@@ -295,6 +300,7 @@ def _execute_job(
     base_url: str | None = None,
     model_id: str | None = None,
     reference_date: date | None = None,
+    spec_schedule_path: Path | None = None,
 ) -> None:
     try:
         with get_connection() as conn, conn.transaction():
@@ -326,6 +332,7 @@ def _execute_job(
                 skip_llm=True,
                 report_path=out_report,
                 reference_date=reference_date,
+                spec_schedule_path=spec_schedule_path,
             )
         else:
             with _LLM_JOB_LOCK:
@@ -337,6 +344,7 @@ def _execute_job(
                     skip_llm=False,
                     report_path=out_report,
                     reference_date=reference_date,
+                    spec_schedule_path=spec_schedule_path,
                 )
 
         saved_report = (
@@ -457,6 +465,7 @@ async def create_job(
     skip_llm: Annotated[bool, Form()] = False,
     base_url: Annotated[str | None, Form()] = None,
     model: Annotated[str | None, Form()] = None,
+    spec_schedule: Annotated[UploadFile | None, File()] = None,
 ) -> JobAcceptedResponse:
     try:
         get_profile(profile)
@@ -495,6 +504,44 @@ async def create_job(
     finally:
         await file.close()
 
+    sched_dest: Path | None = None
+    if spec_schedule is not None and spec_schedule.filename:
+        try:
+            active_prof = get_profile(profile)
+            if not getattr(active_prof, "supports_spec_schedule", False):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Profile '{profile}' does not accept an external spec_schedule",
+                )
+            safe_sched_name = Path(spec_schedule.filename).name
+            if Path(safe_sched_name).suffix.lower() not in SUPPORTED_SCHEDULE_EXTS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="spec_schedule must be .json, .csv, or .xlsx",
+                )
+            sched_dest = upload_subdir / f"schedule_{safe_sched_name}"
+            sched_written = 0
+            with sched_dest.open("wb") as sout:
+                while chunk := await spec_schedule.read(UPLOAD_CHUNK_BYTES):
+                    sched_written += len(chunk)
+                    if sched_written > MAX_SCHEDULE_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"Spec schedule exceeds {MAX_SCHEDULE_BYTES} byte limit",
+                        )
+                    sout.write(chunk)
+            try:
+                load_spec_schedule(sched_dest)
+            except (ValueError, OSError) as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid spec_schedule: {exc}") from exc
+        except HTTPException:
+            shutil.rmtree(upload_subdir, ignore_errors=True)
+            raise
+        finally:
+            await spec_schedule.close()
+    elif spec_schedule is not None:
+        await spec_schedule.close()
+
     with get_connection() as conn, conn.transaction():
         row = conn.execute(
             """
@@ -520,6 +567,7 @@ async def create_job(
         validated_base_url,
         cleaned_model,
         custom_ref_date,
+        spec_schedule_path=sched_dest,
     )
     return JobAcceptedResponse(job_id=job_id, status="QUEUED")
 

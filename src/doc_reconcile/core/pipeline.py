@@ -11,6 +11,7 @@ from doc_reconcile.core.extract import extract_document
 from doc_reconcile.core.ingest import ingest_document
 from doc_reconcile.core.preview import store_pdf_blob
 from doc_reconcile.core.reporting import ReportSheet, write_verification_workbook
+from doc_reconcile.core.spec_schedule import SpecSchedule, load_spec_schedule
 from doc_reconcile.core.splitter import split_extracted_document
 from doc_reconcile.core.triage import triage_document
 from doc_reconcile.core.verify import CheckStatus, VerificationCheck
@@ -61,8 +62,14 @@ def run_pipeline(
     skip_llm: bool = False,
     report_path: Path | None = None,
     reference_date: date | None = None,
+    spec_schedule_path: Path | None = None,
 ) -> PipelineResult:
     active_profile = get_profile(profile)
+    loaded_schedule: SpecSchedule | None = None
+    if spec_schedule_path is not None:
+        if not getattr(active_profile, 'supports_spec_schedule', False):
+            raise ValueError(f"Profile '{profile}' does not accept an external spec_schedule")
+        loaded_schedule = load_spec_schedule(spec_schedule_path)
     ing = ingest_document(file_path, actor=actor)
     tri = triage_document(file_path, document_id=ing.document_id, actor=actor)
 
@@ -138,9 +145,17 @@ def run_pipeline(
                 response_model=active_profile.response_model,
             )
             payload_json = res.parsed.model_dump(mode="json")
-            ver_out = active_profile.verify(
-                res.parsed, seg, reference_date=reference_date
-            )
+            if loaded_schedule is not None:
+                ver_out = active_profile.verify(
+                    res.parsed,
+                    seg,
+                    reference_date=reference_date,
+                    spec_schedule=loaded_schedule,  # type: ignore[call-arg]
+                )
+            else:
+                ver_out = active_profile.verify(
+                    res.parsed, seg, reference_date=reference_date
+                )
 
             if ver_out.overall_status == "FAIL":
                 any_fail = True
