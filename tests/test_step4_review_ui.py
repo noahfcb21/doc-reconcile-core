@@ -10,7 +10,11 @@ from openpyxl import load_workbook
 from doc_reconcile import api as api_mod
 from doc_reconcile.adapters.llm_client import LLMClient
 from doc_reconcile.api import app
-from doc_reconcile.core.golden_corpus import generate_golden_corpus
+from doc_reconcile.core.db import get_connection, run_migrations
+from doc_reconcile.core.golden_corpus import (
+    GOLDEN_REFERENCE_DATE,
+    generate_golden_corpus,
+)
 from doc_reconcile.core.sample_gen import generate_starter_samples
 
 
@@ -77,6 +81,7 @@ def test_api_job_review_checks_citations_xlsx_download_and_dedup_isolation(
     )
 
     app.state.llm_client_override = stub_client
+    app.state.reference_date_override = GOLDEN_REFERENCE_DATE
     try:
         with TestClient(app) as client:
             # 1. Run quote with skip_llm=True first
@@ -128,3 +133,37 @@ def test_api_job_review_checks_citations_xlsx_download_and_dedup_isolation(
             wb.close()
     finally:
         app.state.llm_client_override = None
+        app.state.reference_date_override = None
+
+
+def test_api_lifespan_recovers_orphaned_jobs() -> None:
+    run_migrations()
+    with get_connection() as conn, conn.transaction():
+        r_row = conn.execute(
+            """
+            INSERT INTO jobs (profile, status, original_filename)
+            VALUES ('quote_normalizer', 'RUNNING', 'orphaned_running.pdf')
+            RETURNING id;
+            """
+        ).fetchone()
+        q_row = conn.execute(
+            """
+            INSERT INTO jobs (profile, status, original_filename)
+            VALUES ('quote_normalizer', 'QUEUED', 'orphaned_queued.pdf')
+            RETURNING id;
+            """
+        ).fetchone()
+    assert r_row is not None and q_row is not None
+    running_id, queued_id = str(r_row[0]), str(q_row[0])
+
+    with TestClient(app) as client:
+        r_resp = client.get(f"/jobs/{running_id}")
+        q_resp = client.get(f"/jobs/{queued_id}")
+        assert r_resp.status_code == 200
+        assert q_resp.status_code == 200
+        r_body = r_resp.json()
+        q_body = q_resp.json()
+        assert r_body["status"] == "FAILED"
+        assert q_body["status"] == "FAILED"
+        assert "interrupted" in (r_body["error_message"] or "").lower()
+        assert "interrupted" in (q_body["error_message"] or "").lower()

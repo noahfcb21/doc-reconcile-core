@@ -4,7 +4,7 @@ import shutil
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -45,9 +45,26 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _LLM_JOB_LOCK = threading.Lock()
 
 
+def _recover_orphaned_jobs() -> int:
+    with get_connection() as conn, conn.transaction():
+        cur = conn.execute(
+            """
+            UPDATE jobs
+            SET status = 'FAILED',
+                error_message = 'Job interrupted by server restart',
+                updated_at = now()
+            WHERE status IN ('QUEUED', 'RUNNING');
+            """
+        )
+        return cur.rowcount or 0
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     run_migrations()
+    recovered = _recover_orphaned_jobs()
+    if recovered:
+        logger.warning("Marked %d orphaned job(s) FAILED on startup", recovered)
     yield
     close_pools()
 
@@ -178,6 +195,7 @@ def _execute_job(
     llm_client: LLMClient | None = None,
     base_url: str | None = None,
     model_id: str | None = None,
+    reference_date: date | None = None,
 ) -> None:
     try:
         with get_connection() as conn, conn.transaction():
@@ -208,6 +226,7 @@ def _execute_job(
                 llm_client=active_client,
                 skip_llm=True,
                 report_path=out_report,
+                reference_date=reference_date,
             )
         else:
             with _LLM_JOB_LOCK:
@@ -218,6 +237,7 @@ def _execute_job(
                     llm_client=active_client,
                     skip_llm=False,
                     report_path=out_report,
+                    reference_date=reference_date,
                 )
 
         saved_report = (
@@ -376,6 +396,7 @@ async def create_job(
         job_id: UUID = row[0]
 
     custom_client = getattr(app.state, "llm_client_override", None)
+    custom_ref_date = getattr(app.state, "reference_date_override", None)
     background_tasks.add_task(
         _execute_job,
         job_id,
@@ -385,6 +406,7 @@ async def create_job(
         custom_client,
         validated_base_url,
         cleaned_model,
+        custom_ref_date,
     )
     return JobAcceptedResponse(job_id=job_id, status="QUEUED")
 
