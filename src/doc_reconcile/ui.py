@@ -234,6 +234,50 @@ REVIEW_UI_HTML = """<!doctype html>
       overflow: auto;
       padding-right: 2px;
     }
+    .cmp-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 9px;
+      margin-bottom: 8px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 8px;
+    }
+    .cmp-bar-actions { display: flex; gap: 6px; align-items: center; }
+    .job-row { display: flex; align-items: stretch; gap: 6px; }
+    .cmp-check-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 4px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .cmp-check { width: 15px; height: 15px; cursor: pointer; margin: 0; accent-color: var(--accent); }
+    .cmp-vendors {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .cmp-vendor-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 12px;
+    }
+    .cmp-vendor-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    td.cmp-best {
+      background: rgba(74, 222, 128, 0.12);
+      color: var(--pass-fg);
+      font-weight: 600;
+    }
+    .cmp-cell-sub { font-size: 10px; color: var(--muted); margin-top: 2px; font-family: var(--mono); }
     .job-item {
       text-align: left;
       width: 100%;
@@ -534,6 +578,15 @@ REVIEW_UI_HTML = """<!doctype html>
           </div>
         </div>
 
+        <div id="compareBar" class="cmp-bar" style="display:none;">
+          <span id="compareCount" class="job-meta">0 selected</span>
+          <div class="cmp-bar-actions">
+            <button id="compareRunBtn" type="button">Compare</button>
+            <button id="compareClearBtn" type="button" class="secondary">Clear</button>
+          </div>
+        </div>
+        <div id="compareMsg" class="status-msg" style="margin-top:0; margin-bottom:6px; display:none;"></div>
+
         <div id="jobList" class="job-list">
           <div class="empty">Loading jobs...</div>
         </div>
@@ -548,6 +601,7 @@ REVIEW_UI_HTML = """<!doctype html>
           <div id="detailSubtitle" class="job-meta" style="margin-top:3px;"></div>
         </div>
         <div class="toolbar-actions">
+          <button id="backToJobBtn" type="button" class="secondary" style="display:none;">&larr; Back to Job</button>
           <button id="copyIdBtn" type="button" class="secondary" style="display:none;">Copy ID</button>
           <button id="jumpSignOffBtn" type="button" class="secondary" style="display:none;">Sign Off ↓</button>
           <a id="downloadBtn" class="btn" style="display:none;" href="#">Download .xlsx</a>
@@ -607,6 +661,9 @@ REVIEW_UI_JS = """(function () {
     selectedFile: null,
     detailReqSeq: 0,
     lastReviewer: loadStoredReviewer(),
+    compareSelected: [],
+    activeComparison: null,
+    compareFilter: "ALL",
   };
 
   const el = (id) => document.getElementById(id);
@@ -770,6 +827,32 @@ REVIEW_UI_JS = """(function () {
     }
 
     for (const job of state.jobs) {
+      const rowWrap = document.createElement("div");
+      rowWrap.className = "job-row";
+
+      if (job.status === "COMPLETED" && job.profile === "quote_normalizer") {
+        const chkWrap = document.createElement("label");
+        chkWrap.className = "cmp-check-wrap";
+        chkWrap.title = "Select quote job for side-by-side comparison";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.className = "cmp-check";
+        chk.checked = state.compareSelected.includes(job.job_id);
+        chk.setAttribute("aria-label", "Compare " + (job.original_filename || job.job_id));
+        chk.addEventListener("change", () => {
+          if (chk.checked) {
+            if (!state.compareSelected.includes(job.job_id)) {
+              state.compareSelected.push(job.job_id);
+            }
+          } else {
+            state.compareSelected = state.compareSelected.filter((id) => id !== job.job_id);
+          }
+          syncCompareBar();
+        });
+        chkWrap.appendChild(chk);
+        rowWrap.appendChild(chkWrap);
+      }
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.setAttribute("data-job-id", job.job_id);
@@ -815,10 +898,27 @@ REVIEW_UI_JS = """(function () {
 
       btn.appendChild(bottom);
       btn.addEventListener("click", () => selectJob(job.job_id, { refreshList: false }));
-      list.appendChild(btn);
+      rowWrap.appendChild(btn);
+      list.appendChild(rowWrap);
     }
 
+    syncCompareBar();
     list.scrollTop = prevScroll;
+  }
+
+  function syncCompareBar() {
+    const n = state.compareSelected.length;
+    const bar = el("compareBar");
+    if (n > 0) {
+      bar.style.display = "flex";
+      el("compareCount").textContent = n + " quote job" + (n === 1 ? "" : "s") + " selected";
+      el("compareRunBtn").textContent = n === 1 ? "Compare Bundle" : "Compare (" + n + ")";
+    } else {
+      bar.style.display = "none";
+      const msg = el("compareMsg");
+      msg.style.display = "none";
+      msg.textContent = "";
+    }
   }
 
   async function loadJobs(opts) {
@@ -836,19 +936,49 @@ REVIEW_UI_JS = """(function () {
     }
   }
 
+  function clearJobDetail(message) {
+    state.selectedJobId = null;
+    state.activeJob = null;
+    state.activeComparison = null;
+    el("backToJobBtn").style.display = "none";
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+    el("detailTitle").textContent = "Verification Inspector";
+    el("detailSubtitle").textContent = "";
+    el("copyIdBtn").style.display = "none";
+    el("jumpSignOffBtn").style.display = "none";
+    el("downloadBtn").style.display = "none";
+    el("archiveBtn").style.display = "none";
+    el("summaryGrid").style.display = "none";
+    el("filterBar").style.display = "none";
+    const body = el("detailBody");
+    clearNode(body);
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent =
+      message || "Select a job from the queue or open Upload Document to verify a PDF/XLSX.";
+    body.appendChild(empty);
+  }
+
   async function archiveOrRestoreJob(jobId, shouldRestore) {
     const endpoint = shouldRestore ? "/restore" : "/archive";
     const resp = await fetch("/jobs/" + encodeURIComponent(jobId) + endpoint, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: state.lastReviewer || "reviewer" }),
     });
     if (!resp.ok) return;
     await loadJobs();
-    if (!shouldRestore && state.tab !== "archived") {
-      const next = state.jobs.find((j) => j.job_id !== jobId);
-      if (next) {
-        await selectJob(next.job_id, { refreshList: false });
-        return;
+    const stillVisible = state.jobs.some((j) => j.job_id === jobId);
+    if (!stillVisible) {
+      if (state.jobs.length > 0) {
+        await selectJob(state.jobs[0].job_id, { refreshList: false });
+      } else {
+        clearJobDetail("No jobs remaining in this view.");
       }
+      return;
     }
     await selectJob(jobId, { refreshList: false });
   }
@@ -858,8 +988,9 @@ REVIEW_UI_JS = """(function () {
     return [...checks].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
   }
 
-  function updateFilterBar(failCnt, warnCnt, passCnt) {
+  function updateFilterBar(failCnt, warnCnt, passCnt, activeFilter) {
     const bar = el("filterBar");
+    const cur = activeFilter || state.filter;
     const total = failCnt + warnCnt + passCnt;
     const labels = {
       ALL: "All (" + total + ")",
@@ -870,7 +1001,7 @@ REVIEW_UI_JS = """(function () {
     for (const btn of bar.querySelectorAll("button[data-filter]")) {
       const key = btn.getAttribute("data-filter") || "ALL";
       btn.textContent = labels[key] || key;
-      btn.classList.toggle("active", key === state.filter);
+      btn.classList.toggle("active", key === cur);
     }
   }
 
@@ -897,7 +1028,12 @@ REVIEW_UI_JS = """(function () {
       : "Records an append-only human_review event in audit_events without altering deterministic machine verdicts.";
     card.appendChild(sub);
 
-    if (job.status === "COMPLETED") {
+    if (job.status === "COMPLETED" && job.archived_at) {
+      const note = document.createElement("div");
+      note.className = "status-msg";
+      note.textContent = "This job is archived. Click Restore Job above before recording a new sign-off.";
+      card.appendChild(note);
+    } else if (job.status === "COMPLETED") {
       const form = document.createElement("form");
       form.noValidate = true;
       let selectedDecision = blocksApprove ? "REJECTED" : "APPROVED";
@@ -1111,6 +1247,339 @@ REVIEW_UI_JS = """(function () {
     return card;
   }
 
+  function renderAuditLedgerCard(job) {
+    const card = document.createElement("div");
+    card.className = "seg-card";
+
+    const det = document.createElement("details");
+    det.className = "json-det";
+    det.style.marginTop = "0";
+    const sum = document.createElement("summary");
+    sum.textContent = "Full Audit Ledger (append-only audit_events)";
+    det.appendChild(sum);
+
+    const content = document.createElement("div");
+    content.style.marginTop = "8px";
+    const hint = document.createElement("div");
+    hint.className = "job-meta";
+    hint.textContent = "Expand to load immutable ingest, triage, split, LLM, verify, and review events.";
+    content.appendChild(hint);
+    det.appendChild(content);
+
+    let loaded = false;
+    det.addEventListener("toggle", async () => {
+      if (!det.open || loaded) return;
+      loaded = true;
+      clearNode(content);
+      const loading = document.createElement("div");
+      loading.className = "job-meta";
+      loading.textContent = "Loading audit_events...";
+      content.appendChild(loading);
+
+      try {
+        const resp = await fetch("/jobs/" + encodeURIComponent(job.job_id) + "/audit");
+        if (!resp.ok) {
+          loading.textContent = "Failed to load audit trail (" + resp.status + ").";
+          return;
+        }
+        const events = await safeJson(resp);
+        clearNode(content);
+        if (!Array.isArray(events) || !events.length) {
+          const empty = document.createElement("div");
+          empty.className = "job-meta";
+          empty.textContent = "No audit events recorded for this job.";
+          content.appendChild(empty);
+          return;
+        }
+
+        const table = document.createElement("table");
+        const thead = document.createElement("thead");
+        const hr = document.createElement("tr");
+        for (const h of ["ID", "Time", "Stage", "Event", "Actor", "Model / Latency", "Payload"]) {
+          const th = document.createElement("th");
+          th.textContent = h;
+          hr.appendChild(th);
+        }
+        thead.appendChild(hr);
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        for (const ev of events) {
+          const tr = document.createElement("tr");
+
+          const tdId = document.createElement("td");
+          tdId.className = "mono";
+          tdId.textContent = "#" + ev.event_id;
+          tr.appendChild(tdId);
+
+          const tdTime = document.createElement("td");
+          tdTime.className = "mono";
+          tdTime.textContent = formatTime(ev.created_at);
+          tr.appendChild(tdTime);
+
+          const tdStage = document.createElement("td");
+          tdStage.className = "mono";
+          tdStage.textContent = ev.stage || "";
+          tr.appendChild(tdStage);
+
+          const tdType = document.createElement("td");
+          tdType.className = "mono";
+          tdType.textContent = ev.event_type || "";
+          tr.appendChild(tdType);
+
+          const tdActor = document.createElement("td");
+          tdActor.textContent = ev.actor || "";
+          tr.appendChild(tdActor);
+
+          const tdMeta = document.createElement("td");
+          tdMeta.className = "mono";
+          const parts = [];
+          if (ev.model_id) parts.push(ev.model_id);
+          if (ev.latency_ms != null) parts.push(ev.latency_ms + "ms");
+          tdMeta.textContent = parts.join(" | ");
+          tr.appendChild(tdMeta);
+
+          const tdPayload = document.createElement("td");
+          tdPayload.className = "mono";
+          const raw = JSON.stringify(ev.payload || {});
+          tdPayload.textContent = raw.length > 140 ? raw.slice(0, 140) + "..." : raw;
+          tr.appendChild(tdPayload);
+
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        content.appendChild(table);
+      } catch (err) {
+        clearNode(content);
+        const fail = document.createElement("div");
+        fail.className = "status-msg err";
+        fail.textContent = "Audit trail load failed: " + String(err);
+        content.appendChild(fail);
+      }
+    });
+
+    card.appendChild(det);
+    return card;
+  }
+
+  function renderComparisonView(cmp, resetFilter) {
+    state.activeComparison = cmp;
+    el("detailTitle").textContent =
+      "Multi-Vendor Quote Comparison (" + (cmp.vendors ? cmp.vendors.length : 0) + " Quotes)";
+    el("detailSubtitle").textContent =
+      "comparison_id=" + cmp.comparison_id + " | deterministic zero-LLM alignment";
+
+    el("backToJobBtn").style.display = state.activeJob ? "inline-flex" : "none";
+    el("copyIdBtn").style.display = "none";
+    el("jumpSignOffBtn").style.display = "none";
+    el("archiveBtn").style.display = "none";
+
+    const dl = el("downloadBtn");
+    if (cmp.report_url) {
+      dl.href = cmp.report_url;
+      dl.textContent = "Download Comparison .xlsx";
+      dl.style.display = "inline-flex";
+    } else {
+      dl.style.display = "none";
+    }
+
+    const rows = Array.isArray(cmp.rows) ? cmp.rows : [];
+    let failCnt = 0;
+    let warnCnt = 0;
+    let passCnt = 0;
+    for (const r of rows) {
+      if (r.status === "FAIL") failCnt += 1;
+      else if (r.status === "NEEDS_REVIEW") warnCnt += 1;
+      else if (r.status === "PASS") passCnt += 1;
+    }
+
+    if (resetFilter) {
+      state.compareFilter = "ALL";
+    }
+
+    const grid = el("summaryGrid");
+    clearNode(grid);
+    grid.style.display = "grid";
+    const stats = [
+      ["Comparison Status", cmp.overall_status || "UNKNOWN", cmp.overall_status === "PASS" ? "v-pass" : "v-warn"],
+      ["Quotes Aligned", String((cmp.vendors || []).length), ""],
+      ["Total Line Groups", String(rows.length), ""],
+      ["FAIL Rows", String(failCnt), failCnt > 0 ? "v-fail" : ""],
+      ["NEEDS REVIEW", String(warnCnt), warnCnt > 0 ? "v-warn" : ""],
+      ["PASS Rows", String(passCnt), passCnt > 0 ? "v-pass" : ""],
+    ];
+    for (const [k, v, cls] of stats) {
+      const box = document.createElement("div");
+      box.className = "stat";
+      const ke = document.createElement("div");
+      ke.className = "stat-k";
+      ke.textContent = k;
+      const ve = document.createElement("div");
+      ve.className = "stat-v" + (cls ? " " + cls : "");
+      ve.textContent = v;
+      box.appendChild(ke);
+      box.appendChild(ve);
+      grid.appendChild(box);
+    }
+
+    el("filterBar").style.display = "flex";
+    updateFilterBar(failCnt, warnCnt, passCnt, state.compareFilter);
+
+    const body = el("detailBody");
+    clearNode(body);
+
+    const vMeta = Array.isArray(cmp.vendor_meta) ? cmp.vendor_meta : [];
+    if (vMeta.length) {
+      const vWrap = document.createElement("div");
+      vWrap.className = "cmp-vendors";
+      for (const vm of vMeta) {
+        const vc = document.createElement("div");
+        vc.className = "cmp-vendor-card";
+        const vn = document.createElement("strong");
+        vn.textContent = vm.vendor_label;
+        vc.appendChild(vn);
+
+        const fn = document.createElement("div");
+        fn.className = "job-meta";
+        fn.textContent = (vm.original_filename || vm.job_id) + " (seg " + vm.segment_index + ")";
+        vc.appendChild(fn);
+
+        const bRow = document.createElement("div");
+        bRow.className = "cmp-vendor-badges";
+        bRow.appendChild(makeBadge(vm.verification_status));
+        bRow.appendChild(makeBadge(vm.review_status || "PENDING"));
+        vc.appendChild(bRow);
+        vWrap.appendChild(vc);
+      }
+      body.appendChild(vWrap);
+    }
+
+    const filtered = rows.filter(
+      (r) => state.compareFilter === "ALL" || r.status === state.compareFilter
+    );
+    const card = document.createElement("div");
+    card.className = "seg-card";
+    if (!filtered.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No comparison rows match filter: " + state.compareFilter;
+      card.appendChild(empty);
+      body.appendChild(card);
+      return;
+    }
+
+    const vendors = Array.isArray(cmp.vendors) ? cmp.vendors : [];
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    const headers = ["Status", "Canonical Description", ...vendors, "Lowest", "Spread %", "Reason"];
+    for (const h of headers) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const r of filtered) {
+      const tr = document.createElement("tr");
+      if (r.status === "FAIL") tr.className = "row-fail";
+      else if (r.status === "NEEDS_REVIEW") tr.className = "row-warn";
+
+      const tdSt = document.createElement("td");
+      tdSt.appendChild(makeBadge(r.status));
+      tr.appendChild(tdSt);
+
+      const tdDesc = document.createElement("td");
+      tdDesc.textContent = r.canonical_description || "";
+      tr.appendChild(tdDesc);
+
+      const entries = r.entries || {};
+      for (const vLabel of vendors) {
+        const tdV = document.createElement("td");
+        tdV.className = "mono";
+        const ent = entries[vLabel];
+        if (!ent) {
+          tdV.textContent = "—";
+        } else {
+          if (r.lowest_vendor && r.lowest_vendor === vLabel) {
+            tdV.classList.add("cmp-best");
+          }
+          const mainLine = document.createElement("div");
+          mainLine.textContent =
+            ent.base_unit_price != null
+              ? "$" + ent.base_unit_price + (ent.base_uom ? " / " + ent.base_uom : "")
+              : "N/A";
+          tdV.appendChild(mainLine);
+
+          const subLine = document.createElement("div");
+          subLine.className = "cmp-cell-sub";
+          const parts = [];
+          if (ent.qty) parts.push("qty " + ent.qty + (ent.uom ? " " + ent.uom : ""));
+          if (ent.extended_price != null) parts.push("ext $" + ent.extended_price);
+          subLine.textContent = parts.join(" | ");
+          tdV.appendChild(subLine);
+        }
+        tr.appendChild(tdV);
+      }
+
+      const tdLow = document.createElement("td");
+      tdLow.className = "mono";
+      tdLow.textContent = r.lowest_vendor || "—";
+      tr.appendChild(tdLow);
+
+      const tdSpread = document.createElement("td");
+      tdSpread.className = "mono";
+      tdSpread.textContent = r.spread_pct != null ? r.spread_pct + "%" : "—";
+      tr.appendChild(tdSpread);
+
+      const tdReason = document.createElement("td");
+      tdReason.className = "mono";
+      tdReason.textContent = r.reason || "";
+      tr.appendChild(tdReason);
+
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    card.appendChild(table);
+    body.appendChild(card);
+  }
+
+  async function runComparison() {
+    if (!state.compareSelected.length) return;
+    const btn = el("compareRunBtn");
+    const msg = el("compareMsg");
+    btn.disabled = true;
+    msg.style.display = "block";
+    msg.className = "status-msg";
+    msg.textContent = "Aligning vendor line items...";
+    try {
+      const resp = await fetch("/compare/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_ids: state.compareSelected,
+          actor: state.lastReviewer || "reviewer",
+        }),
+      });
+      const data = await safeJson(resp);
+      if (!resp.ok) {
+        msg.className = "status-msg err";
+        msg.textContent = data.detail || "Comparison failed (" + resp.status + ")";
+        return;
+      }
+      msg.style.display = "none";
+      msg.textContent = "";
+      renderComparisonView(data, true);
+    } catch (err) {
+      msg.className = "status-msg err";
+      msg.textContent = "Comparison request failed: " + String(err);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function renderJobDetail(job, resetFilter) {
     state.activeJob = job;
     el("detailTitle").textContent = job.original_filename || "Job " + job.job_id;
@@ -1125,11 +1594,12 @@ REVIEW_UI_JS = """(function () {
     copyBtn.textContent = "Copy ID";
 
     const jumpBtn = el("jumpSignOffBtn");
-    jumpBtn.style.display = job.status === "COMPLETED" ? "inline-flex" : "none";
+    jumpBtn.style.display = job.status === "COMPLETED" && !job.archived_at ? "inline-flex" : "none";
 
     const dl = el("downloadBtn");
     if (job.has_report && job.report_url) {
       dl.href = job.report_url;
+      dl.textContent = "Download .xlsx";
       dl.style.display = "inline-flex";
     } else {
       dl.style.display = "none";
@@ -1382,12 +1852,15 @@ REVIEW_UI_JS = """(function () {
     if (job.status === "COMPLETED" || (job.review_history && job.review_history.length)) {
       body.appendChild(renderHumanReviewCard(job));
     }
+    body.appendChild(renderAuditLedgerCard(job));
   }
 
   async function selectJob(jobId, opts) {
     const options = opts || {};
     const changedJob = state.selectedJobId !== jobId;
     state.selectedJobId = jobId;
+    state.activeComparison = null;
+    el("backToJobBtn").style.display = "none";
     if (state.pollTimer) {
       clearTimeout(state.pollTimer);
       state.pollTimer = null;
@@ -1468,12 +1941,19 @@ REVIEW_UI_JS = """(function () {
       const btn = el("dismissFailedBtn");
       btn.disabled = true;
       try {
-        const resp = await fetch("/jobs/archive-failed", { method: "POST" });
+        const resp = await fetch("/jobs/archive-failed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ actor: state.lastReviewer || "reviewer" }),
+        });
         if (resp.ok) {
-          await loadJobs({ autoSelectFirst: true });
-          if (state.activeJob && state.activeJob.status === "FAILED") {
-            const next = state.jobs[0];
-            if (next) await selectJob(next.job_id, { refreshList: false });
+          await loadJobs();
+          if (state.jobs.length > 0) {
+            if (!state.jobs.some((j) => j.job_id === state.selectedJobId)) {
+              await selectJob(state.jobs[0].job_id, { refreshList: false });
+            }
+          } else {
+            clearJobDetail("All crashed jobs dismissed.");
           }
         }
       } finally {
@@ -1495,6 +1975,17 @@ REVIEW_UI_JS = """(function () {
           b.classList.toggle("active", b === tabBtn);
         }
         await loadJobs();
+        if (state.jobs.length > 0) {
+          if (!state.jobs.some((j) => j.job_id === state.selectedJobId)) {
+            await selectJob(state.jobs[0].job_id, { refreshList: false });
+          }
+        } else {
+          clearJobDetail(
+            state.tab === "archived"
+              ? "No archived jobs yet."
+              : "No jobs match this queue filter."
+          );
+        }
       });
     }
 
@@ -1526,10 +2017,27 @@ REVIEW_UI_JS = """(function () {
       }
     });
 
+    el("compareRunBtn").addEventListener("click", runComparison);
+    el("compareClearBtn").addEventListener("click", () => {
+      state.compareSelected = [];
+      renderJobList();
+    });
+    el("backToJobBtn").addEventListener("click", () => {
+      state.activeComparison = null;
+      el("backToJobBtn").style.display = "none";
+      if (state.activeJob) renderJobDetail(state.activeJob, false);
+    });
+
     for (const btn of el("filterBar").querySelectorAll("button[data-filter]")) {
       btn.addEventListener("click", () => {
-        state.filter = btn.getAttribute("data-filter") || "ALL";
-        if (state.activeJob) renderJobDetail(state.activeJob, false);
+        const nextFilter = btn.getAttribute("data-filter") || "ALL";
+        if (state.activeComparison) {
+          state.compareFilter = nextFilter;
+          renderComparisonView(state.activeComparison, false);
+        } else if (state.activeJob) {
+          state.filter = nextFilter;
+          renderJobDetail(state.activeJob, false);
+        }
       });
     }
 

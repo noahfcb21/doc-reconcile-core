@@ -1,6 +1,6 @@
 import calendar
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
@@ -74,7 +74,7 @@ _SCIENTIFIC_UNITS: dict[str, tuple[str, Decimal]] = {
 }
 
 _RANGE_RE = re.compile(
-    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:to|-|–)\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z%µ/]*)\s*$",
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:to|-|\u2013)\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z%µ/]*)\s*$",
     re.IGNORECASE,
 )
 _PM_RE = re.compile(
@@ -685,7 +685,7 @@ def check_not_expired(
             actual=expiration_date_raw,
             reason="MISSING_OR_INVALID_DATE",
         )
-    ref = reference_date or date.today()
+    ref = reference_date or datetime.now(UTC).astimezone().date()
     if exp < ref:
         return VerificationCheck(
             check_name="expiration_date",

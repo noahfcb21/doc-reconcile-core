@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import (
     BackgroundTasks,
+    Body,
     FastAPI,
     File,
     Form,
@@ -20,7 +21,8 @@ from fastapi import (
     Query,
     UploadFile,
 )
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response
+from psycopg import sql
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
@@ -29,7 +31,14 @@ from doc_reconcile.adapters.llm_client import LLMClient
 from doc_reconcile.core.config import PROJECT_ROOT, settings
 from doc_reconcile.core.db import close_pools, get_connection, run_migrations
 from doc_reconcile.core.pipeline import SegmentExtractionRecord, run_pipeline
+from doc_reconcile.core.reporting import render_workbook_with_review
 from doc_reconcile.core.triage import DEFAULT_MAX_BYTES
+from doc_reconcile.profiles.base import ProfileVerificationOutput
+from doc_reconcile.profiles.quote_normalizer import (
+    AlignedComparisonRow,
+    QuoteExtraction,
+    compare_quotes,
+)
 from doc_reconcile.profiles.registry import get_profile, list_profiles
 from doc_reconcile.ui import REVIEW_UI_HTML, REVIEW_UI_JS, UI_CSP_HEADER
 
@@ -59,12 +68,31 @@ def _recover_orphaned_jobs() -> int:
         return cur.rowcount or 0
 
 
+def _sweep_stale_uploads() -> int:
+    if not UPLOAD_DIR.is_dir():
+        return 0
+    removed = 0
+    for entry in UPLOAD_DIR.iterdir():
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            logger.warning("Failed to remove stale upload artifact: %s", entry)
+    return removed
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     run_migrations()
     recovered = _recover_orphaned_jobs()
     if recovered:
         logger.warning("Marked %d orphaned job(s) FAILED on startup", recovered)
+    swept = _sweep_stale_uploads()
+    if swept:
+        logger.warning("Swept %d stale upload artifact(s) on startup", swept)
     yield
     close_pools()
 
@@ -102,8 +130,51 @@ class JobArchiveResponse(BaseModel):
     archived_at: datetime | None = None
 
 
+class JobLifecycleRequest(BaseModel):
+    actor: str = Field(default="reviewer", max_length=120)
+
+
 class BulkArchiveResponse(BaseModel):
     archived_count: int
+
+
+class AuditEventResponse(BaseModel):
+    event_id: int
+    document_id: UUID | None = None
+    segment_id: UUID | None = None
+    event_type: str
+    stage: str
+    actor: str
+    model_id: str | None = None
+    latency_ms: int | None = None
+    payload: dict[str, object] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class CompareJobsRequest(BaseModel):
+    job_ids: list[UUID] = Field(..., min_length=1, max_length=10)
+    match_threshold: float = Field(default=0.50, ge=0.1, le=1.0)
+    actor: str = Field(default="reviewer", max_length=120)
+
+
+class ComparedVendorMeta(BaseModel):
+    vendor_label: str
+    job_id: UUID
+    document_id: UUID | None = None
+    original_filename: str | None = None
+    segment_index: int
+    verification_status: str
+    review_status: str | None = None
+
+
+class CompareJobsResponse(BaseModel):
+    comparison_id: UUID
+    job_ids: list[UUID]
+    vendors: list[str]
+    vendor_meta: list[ComparedVendorMeta]
+    overall_status: str
+    rows: list[AlignedComparisonRow]
+    report_url: str
 
 
 class JobSummaryResponse(BaseModel):
@@ -446,13 +517,13 @@ def list_jobs(
     status: Annotated[str | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=120)] = None,
 ) -> list[JobSummaryResponse]:
-    clauses: list[str] = []
+    clauses: list[sql.Composable] = []
     params: list[object] = []
 
     if archived_only:
-        clauses.append("j.archived_at IS NOT NULL")
+        clauses.append(sql.SQL("j.archived_at IS NOT NULL"))
     elif not include_archived:
-        clauses.append("j.archived_at IS NULL")
+        clauses.append(sql.SQL("j.archived_at IS NULL"))
 
     if status is not None and status.strip():
         norm_status = status.strip().upper()
@@ -462,23 +533,30 @@ def list_jobs(
                 detail=f"Unsupported status filter '{status}'",
             )
         if norm_status == "FAILED":
-            clauses.append("j.status = 'FAILED'")
+            clauses.append(sql.SQL("j.status = 'FAILED'"))
         elif norm_status == "COMPLETED":
-            clauses.append("j.status = 'COMPLETED'")
+            clauses.append(sql.SQL("j.status = 'COMPLETED'"))
         elif norm_status == "SIGNED_OFF":
-            clauses.append("j.review_status IS NOT NULL")
+            clauses.append(sql.SQL("j.review_status IS NOT NULL"))
         elif norm_status == "NEEDS_ACTION":
-            clauses.append("j.status = 'COMPLETED' AND j.review_status IS NULL")
+            clauses.append(sql.SQL("j.status = 'COMPLETED' AND j.review_status IS NULL"))
 
     if q is not None and q.strip():
         like = f"%{q.strip()}%"
-        clauses.append("(COALESCE(j.original_filename, '') ILIKE %s OR j.profile ILIKE %s)")
+        clauses.append(
+            sql.SQL("(COALESCE(j.original_filename, '') ILIKE %s OR j.profile ILIKE %s)")
+        )
         params.extend([like, like])
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    where_clause = (
+        sql.SQL("WHERE ") + sql.SQL(" AND ").join(clauses)
+        if clauses
+        else sql.SQL("")
+    )
     params.append(limit)
 
-    sql = f"""
+    query = sql.SQL(
+        """
         SELECT j.id, j.original_filename, j.profile, j.status,
                j.document_id, d.status,
                j.result_json->>'status', j.result_json->>'triage_reason',
@@ -510,13 +588,14 @@ def list_jobs(
                 END
             ) AS chk
         ) counts ON TRUE
-        {where_sql}
+        {where_clause}
         ORDER BY j.created_at DESC
         LIMIT %s;
-    """
+        """
+    ).format(where_clause=where_clause)
 
     with get_connection() as conn:
-        rows = conn.execute(sql, tuple(params)).fetchall()
+        rows = conn.execute(query, tuple(params)).fetchall()
 
     items: list[JobSummaryResponse] = []
     for r in rows:
@@ -547,8 +626,17 @@ def list_jobs(
     return items
 
 
+def _resolve_lifecycle_actor(payload: JobLifecycleRequest | None) -> str:
+    if payload and payload.actor.strip():
+        return payload.actor.strip()
+    return "reviewer"
+
+
 @app.post("/jobs/archive-failed", response_model=BulkArchiveResponse)
-def archive_failed_jobs() -> BulkArchiveResponse:
+def archive_failed_jobs(
+    payload: Annotated[JobLifecycleRequest | None, Body()] = None,
+) -> BulkArchiveResponse:
+    actor = _resolve_lifecycle_actor(payload)
     with get_connection() as conn, conn.transaction():
         rows = conn.execute(
             """
@@ -562,9 +650,9 @@ def archive_failed_jobs() -> BulkArchiveResponse:
             conn.execute(
                 """
                 INSERT INTO audit_events (document_id, event_type, stage, actor, payload)
-                VALUES (%s, 'JOB_ARCHIVED', 'job_lifecycle', 'reviewer', %s);
+                VALUES (%s, 'JOB_ARCHIVED', 'job_lifecycle', %s, %s);
                 """,
-                (doc_id, Jsonb({"job_id": str(jid), "status": "FAILED", "bulk": True})),
+                (doc_id, actor, Jsonb({"job_id": str(jid), "status": "FAILED", "bulk": True})),
             )
     return BulkArchiveResponse(archived_count=len(rows))
 
@@ -706,7 +794,8 @@ def submit_job_review(
     with get_connection() as conn, conn.transaction():
         row = conn.execute(
             """
-            SELECT j.status, j.document_id, d.status, j.result_json, j.review_status
+            SELECT j.status, j.document_id, d.status, j.result_json,
+                   j.review_status, j.archived_at
             FROM jobs j
             LEFT JOIN documents d ON d.id = j.document_id
             WHERE j.id = %s
@@ -717,7 +806,12 @@ def submit_job_review(
         if row is None:
             raise HTTPException(status_code=404, detail="Job not found")
 
-        job_status, doc_id, db_doc_status, res_json, prev_review = row
+        job_status, doc_id, db_doc_status, res_json, prev_review, archived_at = row
+        if archived_at is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot review an archived job; restore it first",
+            )
         if job_status != "COMPLETED":
             raise HTTPException(
                 status_code=409,
@@ -792,31 +886,135 @@ def submit_job_review(
     )
 
 
-@app.get("/jobs/{job_id}/report")
-def download_job_report(job_id: UUID) -> FileResponse:
+@app.get("/jobs/{job_id}/audit", response_model=list[AuditEventResponse])
+def get_job_audit_trail(job_id: UUID) -> list[AuditEventResponse]:
     with get_connection() as conn:
-        row = conn.execute(
-            "SELECT original_filename, report_path FROM jobs WHERE id = %s;",
+        job_row = conn.execute(
+            "SELECT document_id FROM jobs WHERE id = %s;",
             (job_id,),
         ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+        if job_row is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        doc_id = job_row[0]
+
+        if doc_id is not None:
+            rows = conn.execute(
+                """
+                SELECT id, document_id, segment_id, event_type, stage,
+                       actor, model_id, latency_ms, payload, created_at
+                FROM audit_events
+                WHERE (
+                    document_id = %s
+                    AND stage NOT IN ('human_review', 'job_lifecycle')
+                ) OR (
+                    stage IN ('human_review', 'job_lifecycle')
+                    AND payload->>'job_id' = %s
+                )
+                ORDER BY created_at ASC, id ASC;
+                """,
+                (doc_id, str(job_id)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, document_id, segment_id, event_type, stage,
+                       actor, model_id, latency_ms, payload, created_at
+                FROM audit_events
+                WHERE payload->>'job_id' = %s
+                ORDER BY created_at ASC, id ASC;
+                """,
+                (str(job_id),),
+            ).fetchall()
+
+    return [
+        AuditEventResponse(
+            event_id=int(r[0]),
+            document_id=r[1],
+            segment_id=r[2],
+            event_type=str(r[3]),
+            stage=str(r[4]),
+            actor=str(r[5]),
+            model_id=str(r[6]) if r[6] is not None else None,
+            latency_ms=int(r[7]) if r[7] is not None else None,
+            payload=r[8] if isinstance(r[8], dict) else {},
+            created_at=r[9],
+        )
+        for r in rows
+    ]
+
+
+@app.get("/jobs/{job_id}/report")
+def download_job_report(job_id: UUID) -> Response:
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT original_filename, report_path, review_status,
+                   reviewed_by, reviewed_at, review_notes
+            FROM jobs
+            WHERE id = %s;
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+        review_rows = conn.execute(
+            """
+            SELECT id, actor, payload, created_at
+            FROM audit_events
+            WHERE stage = 'human_review'
+              AND payload->>'job_id' = %s
+            ORDER BY created_at DESC, id DESC;
+            """,
+            (str(job_id),),
+        ).fetchall()
 
     report_file = _resolve_verified_report_path(row[1])
     if report_file is None:
         raise HTTPException(status_code=404, detail="No workbook report available for this job")
 
+    review_history: list[dict[str, object]] = []
+    for ev in review_rows:
+        ev_payload = ev[2] if isinstance(ev[2], dict) else {}
+        decision = str(ev_payload.get("decision") or "")
+        if decision not in ("APPROVED", "REJECTED", "OVERRIDDEN"):
+            continue
+        review_history.append(
+            {
+                "event_id": int(ev[0]),
+                "decision": decision,
+                "reviewer": str(ev[1]),
+                "document_status_at_review": ev_payload.get("document_status_at_review"),
+                "created_at": ev[3],
+                "notes": str(ev_payload.get("notes") or ""),
+            }
+        )
+
+    xlsx_bytes = render_workbook_with_review(
+        report_file,
+        review_status=row[2],
+        reviewed_by=row[3],
+        reviewed_at=row[4],
+        review_notes=row[5],
+        review_history=review_history,
+    )
     download_name = _safe_download_filename(row[0], job_id)
-    return FileResponse(
-        path=report_file,
-        filename=download_name,
+    return Response(
+        content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"X-Content-Type-Options": "nosniff"},
+        headers={
+            "Content-Disposition": f'attachment; filename="{download_name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
 @app.post("/jobs/{job_id}/archive", response_model=JobArchiveResponse)
-def archive_job(job_id: UUID) -> JobArchiveResponse:
+def archive_job(
+    job_id: UUID,
+    payload: Annotated[JobLifecycleRequest | None, Body()] = None,
+) -> JobArchiveResponse:
+    actor = _resolve_lifecycle_actor(payload)
     with get_connection() as conn, conn.transaction():
         row = conn.execute(
             """
@@ -856,15 +1054,19 @@ def archive_job(job_id: UUID) -> JobArchiveResponse:
         conn.execute(
             """
             INSERT INTO audit_events (document_id, event_type, stage, actor, payload)
-            VALUES (%s, 'JOB_ARCHIVED', 'job_lifecycle', 'reviewer', %s);
+            VALUES (%s, 'JOB_ARCHIVED', 'job_lifecycle', %s, %s);
             """,
-            (doc_id, Jsonb({"job_id": str(job_id), "status": job_status})),
+            (doc_id, actor, Jsonb({"job_id": str(job_id), "status": job_status})),
         )
     return JobArchiveResponse(job_id=job_id, status=job_status, archived_at=archived_at)
 
 
 @app.post("/jobs/{job_id}/restore", response_model=JobArchiveResponse)
-def restore_job(job_id: UUID) -> JobArchiveResponse:
+def restore_job(
+    job_id: UUID,
+    payload: Annotated[JobLifecycleRequest | None, Body()] = None,
+) -> JobArchiveResponse:
+    actor = _resolve_lifecycle_actor(payload)
     with get_connection() as conn, conn.transaction():
         row = conn.execute(
             """
@@ -890,8 +1092,170 @@ def restore_job(job_id: UUID) -> JobArchiveResponse:
             conn.execute(
                 """
                 INSERT INTO audit_events (document_id, event_type, stage, actor, payload)
-                VALUES (%s, 'JOB_RESTORED', 'job_lifecycle', 'reviewer', %s);
+                VALUES (%s, 'JOB_RESTORED', 'job_lifecycle', %s, %s);
                 """,
-                (doc_id, Jsonb({"job_id": str(job_id), "status": job_status})),
+                (doc_id, actor, Jsonb({"job_id": str(job_id), "status": job_status})),
             )
     return JobArchiveResponse(job_id=job_id, status=job_status, archived_at=None)
+
+
+@app.post("/compare/jobs", response_model=CompareJobsResponse)
+def compare_quote_jobs(payload: CompareJobsRequest) -> CompareJobsResponse:
+    ordered_ids: list[UUID] = []
+    seen: set[UUID] = set()
+    for jid in payload.job_ids:
+        if jid not in seen:
+            seen.add(jid)
+            ordered_ids.append(jid)
+
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, original_filename, profile, status,
+                   document_id, result_json, review_status
+            FROM jobs
+            WHERE id = ANY(%s);
+            """,
+            (ordered_ids,),
+        ).fetchall()
+
+    by_id = {r[0]: r for r in rows}
+    missing = [str(jid) for jid in ordered_ids if jid not in by_id]
+    if missing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Job(s) not found: {', '.join(missing)}",
+        )
+
+    collected: list[tuple[str, QuoteExtraction, ProfileVerificationOutput]] = []
+    vendor_meta: list[ComparedVendorMeta] = []
+    used_labels: set[str] = set()
+
+    for jid in ordered_ids:
+        _, orig_name, profile, job_status, doc_id, res_json, rev_status = by_id[jid]
+        if profile != "quote_normalizer":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Job {jid} uses profile '{profile}'; comparison requires 'quote_normalizer'",
+            )
+        if job_status != "COMPLETED" or not isinstance(res_json, dict):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Job {jid} is in status '{job_status}'; all compared jobs must be COMPLETED",
+            )
+
+        raw_exts = res_json.get("extractions") or []
+        valid_records: list[SegmentExtractionRecord] = []
+        if isinstance(raw_exts, list):
+            for item in raw_exts:
+                rec = SegmentExtractionRecord.model_validate(item)
+                if (
+                    not rec.skipped
+                    and not rec.error
+                    and rec.data is not None
+                    and rec.verification_status is not None
+                ):
+                    valid_records.append(rec)
+
+        if not valid_records:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Job {jid} ({orig_name or jid}) has no verified quote segments to compare",
+            )
+
+        stem = Path(orig_name or str(jid)).stem
+        for rec in valid_records:
+            quote = QuoteExtraction.model_validate(rec.data)
+            base_label = (quote.vendor_name or stem).strip() or stem
+            label = base_label
+            if label in used_labels:
+                label = f"{base_label} ({stem})"
+            idx = 2
+            while label in used_labels:
+                label = f"{base_label} ({stem} #{idx})"
+                idx += 1
+            used_labels.add(label)
+
+            ver_out = ProfileVerificationOutput(
+                overall_status=rec.verification_status or "NEEDS_REVIEW",
+                checks=rec.checks,
+            )
+            collected.append((label, quote, ver_out))
+            vendor_meta.append(
+                ComparedVendorMeta(
+                    vendor_label=label,
+                    job_id=jid,
+                    document_id=doc_id,
+                    original_filename=orig_name,
+                    segment_index=rec.segment_index,
+                    verification_status=ver_out.overall_status,
+                    review_status=rev_status,
+                )
+            )
+
+    if len(collected) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Comparison requires at least 2 verified quote segments. "
+                "Select 2+ quote jobs or 1 multi-quote bundle."
+            ),
+        )
+
+    comparison_id = uuid4()
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = REPORT_DIR / f"compare_{comparison_id}.xlsx"
+    cmp_result = compare_quotes(
+        collected,
+        output_path=out_path,
+        match_threshold=payload.match_threshold,
+    )
+
+    actor = payload.actor.strip() or "reviewer"
+    with get_connection() as conn, conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO audit_events (document_id, event_type, stage, actor, payload)
+            VALUES (NULL, 'QUOTE_COMPARISON_RUN', 'compare', %s, %s);
+            """,
+            (
+                actor,
+                Jsonb(
+                    {
+                        "comparison_id": str(comparison_id),
+                        "job_ids": [str(jid) for jid in ordered_ids],
+                        "vendors": cmp_result.vendors,
+                        "row_count": len(cmp_result.rows),
+                        "overall_status": cmp_result.overall_status,
+                        "match_threshold": payload.match_threshold,
+                    }
+                ),
+            ),
+        )
+
+    return CompareJobsResponse(
+        comparison_id=comparison_id,
+        job_ids=ordered_ids,
+        vendors=cmp_result.vendors,
+        vendor_meta=vendor_meta,
+        overall_status=cmp_result.overall_status,
+        rows=cmp_result.rows,
+        report_url=f"/compare/{comparison_id}/report",
+    )
+
+
+@app.get("/compare/{comparison_id}/report")
+def download_comparison_report(comparison_id: UUID) -> Response:
+    candidate = _resolve_verified_report_path(str(REPORT_DIR / f"compare_{comparison_id}.xlsx"))
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Comparison workbook not found")
+    return Response(
+        content=candidate.read_bytes(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="quote_comparison_{str(comparison_id)[:8]}.xlsx"'
+            ),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

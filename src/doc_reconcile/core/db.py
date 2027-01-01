@@ -25,7 +25,13 @@ def get_pool(database_url: str | None = None) -> ConnectionPool:
     with _POOL_LOCK:
         pool = _POOLS.get(url)
         if pool is None:
-            pool = ConnectionPool(conninfo=url, min_size=1, max_size=8, open=True)
+            pool = ConnectionPool(
+                conninfo=url,
+                min_size=1,
+                max_size=8,
+                open=True,
+                check=ConnectionPool.check_connection,
+            )
             _POOLS[url] = pool
         return pool
 

@@ -165,7 +165,7 @@ def split_extracted_document(
                     cur_type = sig.detected_type
                     cur_anchor = cur_anchor or sig.anchor_id
                     groups[-1] = (cur_pages, cur_type, cur_anchor)
-            elif sig.detected_type != cur_type or sig.anchor_id is not None and sig.anchor_id != cur_anchor:
+            elif sig.detected_type != cur_type or (sig.anchor_id is not None and sig.anchor_id != cur_anchor):
                 should_split = True
 
         if should_split:

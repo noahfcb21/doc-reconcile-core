@@ -1,11 +1,12 @@
 import os
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
@@ -30,6 +31,18 @@ _STATUS_STYLES: dict[str, tuple[PatternFill, Font]] = {
         PatternFill(fill_type="solid", start_color="FCE4D6", end_color="FCE4D6"),
         Font(bold=True, color="9C0006"),
     ),
+    "APPROVED": (
+        PatternFill(fill_type="solid", start_color="E2EFDA", end_color="E2EFDA"),
+        Font(bold=True, color="274E13"),
+    ),
+    "OVERRIDDEN": (
+        PatternFill(fill_type="solid", start_color="FFF2CC", end_color="FFF2CC"),
+        Font(bold=True, color="7F6000"),
+    ),
+    "REJECTED": (
+        PatternFill(fill_type="solid", start_color="FCE4D6", end_color="FCE4D6"),
+        Font(bold=True, color="9C0006"),
+    ),
 }
 
 
@@ -41,6 +54,8 @@ class ReportSheet(BaseModel):
 
 
 def sanitize_excel_value(val: object) -> object:
+    if isinstance(val, datetime) and val.tzinfo is not None:
+        return val.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     if val is None or isinstance(val, (int, float, Decimal, bool, date, datetime)):
         return val
     text = str(val)
@@ -144,3 +159,75 @@ def write_verification_workbook(
             tmp_path.unlink(missing_ok=True)
 
     return dest_path
+
+
+def render_workbook_with_review(
+    src_path: Path,
+    *,
+    review_status: str | None,
+    reviewed_by: str | None,
+    reviewed_at: datetime | None,
+    review_notes: str | None,
+    review_history: list[dict[str, object]],
+) -> bytes:
+    """Return .xlsx bytes augmented in memory with live human sign-off data.
+
+    Leaves the original deterministic workbook on disk untouched.
+    """
+    wb = load_workbook(src_path, data_only=False)
+    try:
+        if "Summary" in wb.sheetnames:
+            summary_ws = wb["Summary"]
+            summary_additions = [
+                ("Human Sign-Off", review_status or "PENDING"),
+                ("Reviewed By", reviewed_by or ""),
+                ("Reviewed At (UTC)", reviewed_at or ""),
+                ("Latest Review Notes", review_notes or ""),
+            ]
+            for label, val in summary_additions:
+                summary_ws.append([sanitize_excel_value(label), sanitize_excel_value(val)])
+                _apply_status_style(summary_ws.cell(row=summary_ws.max_row, column=2), val)
+            _autosize_columns(summary_ws)
+
+        sheet_title = "Human Sign-Off"
+        if sheet_title in wb.sheetnames:
+            del wb[sheet_title]
+        ws = wb.create_sheet(title=sheet_title)
+        headers = [
+            "Audit Event ID",
+            "Decision",
+            "Reviewer",
+            "Document Status at Review",
+            "Timestamp (UTC)",
+            "Notes",
+        ]
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.fill = _HEADER_FILL
+            cell.font = _HEADER_FONT
+            cell.alignment = Alignment(horizontal="left", vertical="center")
+
+        if review_history:
+            for ev in review_history:
+                row_vals = [
+                    ev.get("event_id", ""),
+                    ev.get("decision", ""),
+                    ev.get("reviewer", ""),
+                    ev.get("document_status_at_review") or "",
+                    ev.get("created_at") or "",
+                    ev.get("notes") or "",
+                ]
+                ws.append([sanitize_excel_value(v) for v in row_vals])
+                _apply_status_style(ws.cell(row=ws.max_row, column=2), row_vals[1])
+        else:
+            ws.append(["", "PENDING", "", "", "", "No human sign-off recorded yet."])
+
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:F{max(ws.max_row, 1)}"
+        _autosize_columns(ws)
+
+        buf = BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+    finally:
+        wb.close()
